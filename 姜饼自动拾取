@@ -2,21 +2,22 @@ local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
 local lp = Players.LocalPlayer
 
 local autoEnabled = true
+local closed = false
 local boundContainer = nil
-local tpCount = 0
-local lastPosText = "无"
-local statusLabel = nil
-
-local frameCount = 0
 local currentTarget = nil
-local targetOrigin = Vector3.zero
-local didTeleport = false
-local snapFrames = 0
-local skipUntil = {}
-local skipPos = {}
+local uiAccum = 0
+local cookieCount = 0
+local countLabel = nil
+local renderConn = nil
+local uiConns = {}
+
+local BASE_W, BASE_H = 240, 190
+local curW, curH = 200, 162
+local RESTORE_W, RESTORE_H = 64, 38
 
 local function getRoot()
     local char = lp.Character
@@ -33,15 +34,11 @@ local function getRoot()
     return char, root
 end
 
-local function isFinite(v)
-    return v.X == v.X and v.Y == v.Y and v.Z == v.Z
-        and math.abs(v.X) < 1e5 and math.abs(v.Y) < 1e5 and math.abs(v.Z) < 1e5
-end
-
-local function posReady(pos)
-    if not isFinite(pos) then return false end
+local function validPos(pos)
+    if not pos then return false end
+    if pos.X ~= pos.X or pos.Y ~= pos.Y or pos.Z ~= pos.Z then return false end
     if pos.Y < -50 then return false end
-    if math.abs(pos.X) < 0.01 and math.abs(pos.Y) < 0.01 and math.abs(pos.Z) < 0.01 then return false end
+    if math.abs(pos.X) < 0.1 and math.abs(pos.Y) < 0.1 and math.abs(pos.Z) < 0.1 then return false end
     return true
 end
 
@@ -50,47 +47,47 @@ local function isValidCookie(c)
         and c:IsA("BasePart")
         and c.Name:match("^Cookie%d+$") ~= nil
         and c.Transparency < 0.9
-        and posReady(c.Position)
+        and validPos(c.Position)
 end
 
-local function applyTeleport(root, destPos)
-    if not root or not posReady(destPos) then return end
-    root.AssemblyLinearVelocity = Vector3.zero
-    root.AssemblyAngularVelocity = Vector3.zero
-    root.CFrame = CFrame.new(destPos)
-    tpCount = tpCount + 1
-    lastPosText = ("%.0f,%.0f,%.0f"):format(destPos.X, destPos.Y, destPos.Z)
-end
-
-local function pickNextCookie(root)
-    if not boundContainer or not boundContainer.Parent then return nil end
-    local myPos = root.Position
+local function scanCookies(root)
+    if not boundContainer or not boundContainer.Parent then return nil, 0 end
+    local myPos = root and root.Position or Vector3.zero
     local best, bestDist = nil, math.huge
+    local count = 0
 
     for _, c in ipairs(boundContainer:GetChildren()) do
-        if isValidCookie(c) then
-            local pos = c.Position
-            -- 对象池复用到新位置时自动解除跳过
-            local oldPos = skipPos[c]
-            if oldPos and (pos - oldPos).Magnitude > 5 then
-                skipUntil[c] = nil
-                skipPos[c] = nil
-            end
-            if not skipUntil[c] or frameCount >= skipUntil[c] then
-                local d = (pos - myPos).Magnitude
+        if c and c:IsA("BasePart") and c.Name:match("^Cookie%d+$") and c.Transparency < 0.9 and validPos(c.Position) then
+            count = count + 1
+            if root then
+                local d = (c.Position - myPos).Magnitude
                 if d < bestDist then
                     best, bestDist = c, d
                 end
             end
         end
     end
-    return best
+    return best, count
 end
 
--- 逐帧主循环
-RunService.RenderStepped:Connect(function()
-    frameCount = frameCount + 1
-    if not autoEnabled then return end
+local function stopAndDestroy(gui)
+    closed = true
+    autoEnabled = false
+    if renderConn then
+        renderConn:Disconnect()
+        renderConn = nil
+    end
+    for _, conn in ipairs(uiConns) do
+        pcall(function() conn:Disconnect() end)
+    end
+    table.clear(uiConns)
+    if gui then
+        pcall(function() gui:Destroy() end)
+    end
+end
+
+renderConn = RunService.RenderStepped:Connect(function(dt)
+    if closed then return end
 
     if not boundContainer or not boundContainer.Parent then
         local thrown = Workspace:FindFirstChild("Thrown")
@@ -101,74 +98,50 @@ RunService.RenderStepped:Connect(function()
     local char, root = getRoot()
     if not char or not root then return end
 
-    -- 当前目标失效（被吸附销毁/透明隐藏/移出容器），当帧切下一个
-    if currentTarget and not isValidCookie(currentTarget) then
-        currentTarget = nil
-        didTeleport = false
-        snapFrames = 0
-    end
+    local nearest, count = scanCookies(root)
+    cookieCount = count
 
-    -- 没有目标时当帧扫描并选最近的一只
-    if not currentTarget then
-        local nextCookie = pickNextCookie(root)
-        if nextCookie then
-            currentTarget = nextCookie
-            targetOrigin = nextCookie.Position
-            didTeleport = false
-            snapFrames = 0
-        else
-            return
-        end
-    end
-
-    -- 锁定当前目标
-    local pos = currentTarget.Position
-    if not posReady(pos) then return end
-
-    local moved = (pos - targetOrigin).Magnitude
-    local dist = (pos - root.Position).Magnitude
-
-    -- 姜饼开始位移（正在吸附向玩家），停手等它消失，逐帧盯着
-    if moved > 0.8 then
-        snapFrames = snapFrames + 1
-        if snapFrames > 45 then
-            skipUntil[currentTarget] = frameCount + 30
-            skipPos[currentTarget] = pos
+    if autoEnabled then
+        if currentTarget and not isValidCookie(currentTarget) then
             currentTarget = nil
-            didTeleport = false
-            snapFrames = 0
         end
-        return
+
+        if not currentTarget then
+            currentTarget = nearest
+        end
+
+        if currentTarget then
+            local p = currentTarget.Position
+            if validPos(p) then
+                local dest = p + Vector3.new(0, 2.2, 0)
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+                root.CFrame = CFrame.new(dest)
+            end
+        end
     end
 
-    -- 还没传过或者被弹开，直接按当前帧贴过去
-    if not didTeleport then
-        applyTeleport(root, pos + Vector3.new(0, 2.2, 0))
-        didTeleport = true
-        snapFrames = 0
-        return
-    end
-
-    -- 传过去后等吸附；分段降高贴脸，每15帧一档
-    snapFrames = snapFrames + 1
-    if snapFrames == 15 then
-        applyTeleport(root, pos + Vector3.new(0, 0.8, 0))
-    elseif snapFrames == 30 then
-        applyTeleport(root, pos)
-    elseif snapFrames == 45 then
-        -- 还没吸附，疑似不可拾取或高度偏差，跳过30帧换下一只
-        skipUntil[currentTarget] = frameCount + 30
-        skipPos[currentTarget] = pos
-        currentTarget = nil
-        didTeleport = false
-        snapFrames = 0
-    elseif dist > 6 then
-        -- 半路被物理拉走，立刻拉回
-        applyTeleport(root, pos + Vector3.new(0, 1.5, 0))
+    uiAccum = uiAccum + dt
+    if uiAccum >= 0.1 then
+        uiAccum = 0
+        if countLabel then
+            countLabel.Text = ("当前地图姜饼: %d"):format(cookieCount)
+        end
     end
 end)
 
--- PE UI
+local function makeGradient(parent, c0, c1, c2, rotation)
+    local g = Instance.new("UIGradient")
+    g.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, c0),
+        ColorSequenceKeypoint.new(0.5, c1),
+        ColorSequenceKeypoint.new(1, c2)
+    })
+    g.Rotation = rotation or 0
+    g.Parent = parent
+    return g
+end
+
 local function createUI()
     local gui = Instance.new("ScreenGui")
     gui.Name = "KaneCookieTP"
@@ -177,111 +150,440 @@ local function createUI()
     local ok = pcall(function() gui.Parent = game:GetService("CoreGui") end)
     if not ok or not gui.Parent then gui.Parent = lp:WaitForChild("PlayerGui") end
 
+    local scale = Instance.new("UIScale")
+    scale.Scale = 1
+    scale.Parent = gui
+
+    local gradients = {}
+
     local panel = Instance.new("Frame")
-    panel.Size = UDim2.fromOffset(215, 165)
-    panel.Position = UDim2.fromOffset(16, 88)
-    panel.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
-    panel.BackgroundTransparency = 0.08
+    panel.Size = UDim2.fromOffset(curW, curH)
+    panel.Position = UDim2.fromOffset(18, 90)
+    panel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
     panel.BorderSizePixel = 0
+    panel.ClipsDescendants = false
     panel.Parent = gui
 
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 10)
-    corner.Parent = panel
+    local panelScale = Instance.new("UIScale")
+    panelScale.Scale = 1
+    panelScale.Parent = panel
+
+    local panelCorner = Instance.new("UICorner")
+    panelCorner.CornerRadius = UDim.new(0, 18)
+    panelCorner.Parent = panel
+
+    local panelGrad = makeGradient(
+        panel,
+        Color3.fromRGB(14, 14, 16),
+        Color3.fromRGB(110, 110, 118),
+        Color3.fromRGB(245, 245, 250),
+        55
+    )
+    table.insert(gradients, panelGrad)
+
+    local panelStroke = Instance.new("UIStroke")
+    panelStroke.Color = Color3.fromRGB(230, 230, 235)
+    panelStroke.Thickness = 1.2
+    panelStroke.Transparency = 0.2
+    panelStroke.Parent = panel
 
     local title = Instance.new("TextLabel")
-    title.Size = UDim2.new(1, 0, 0, 32)
-    title.BackgroundColor3 = Color3.fromRGB(32, 36, 46)
-    title.BorderSizePixel = 0
-    title.Text = "姜饼逐帧连捡 [PE]"
-    title.TextColor3 = Color3.fromRGB(235, 240, 250)
-    title.TextSize = 14
+    title.Size = UDim2.new(1, -96, 0, 34)
+    title.Position = UDim2.fromOffset(14, 8)
+    title.BackgroundTransparency = 1
+    title.Text = "姜饼拾取 [PE]"
+    title.TextColor3 = Color3.fromRGB(250, 250, 255)
+    title.TextSize = 15
     title.Font = Enum.Font.GothamBold
+    title.TextXAlignment = Enum.TextXAlignment.Left
     title.Parent = panel
 
+    local titleStroke = Instance.new("UIStroke")
+    titleStroke.Color = Color3.fromRGB(0, 0, 0)
+    titleStroke.Thickness = 1.5
+    titleStroke.Transparency = 0.35
+    titleStroke.Parent = title
+
+    local minBtn = Instance.new("TextButton")
+    minBtn.Size = UDim2.fromOffset(26, 26)
+    minBtn.Position = UDim2.new(1, -62, 0, 12)
+    minBtn.BackgroundColor3 = Color3.fromRGB(26, 26, 30)
+    minBtn.BackgroundTransparency = 0.1
+    minBtn.Text = "-"
+    minBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    minBtn.TextSize = 18
+    minBtn.Font = Enum.Font.GothamBold
+    minBtn.BorderSizePixel = 0
+    minBtn.Parent = panel
+
+    local minCorner = Instance.new("UICorner")
+    minCorner.CornerRadius = UDim.new(1, 0)
+    minCorner.Parent = minBtn
+
+    local minStroke = Instance.new("UIStroke")
+    minStroke.Color = Color3.fromRGB(240, 240, 245)
+    minStroke.Thickness = 1
+    minStroke.Transparency = 0.3
+    minStroke.Parent = minBtn
+
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Size = UDim2.fromOffset(26, 26)
+    closeBtn.Position = UDim2.new(1, -32, 0, 12)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(26, 26, 30)
+    closeBtn.BackgroundTransparency = 0.1
+    closeBtn.Text = "×"
+    closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    closeBtn.TextSize = 18
+    closeBtn.Font = Enum.Font.GothamBold
+    closeBtn.BorderSizePixel = 0
+    closeBtn.Parent = panel
+
+    local closeCorner = Instance.new("UICorner")
+    closeCorner.CornerRadius = UDim.new(1, 0)
+    closeCorner.Parent = closeBtn
+
+    local closeStroke = Instance.new("UIStroke")
+    closeStroke.Color = Color3.fromRGB(240, 240, 245)
+    closeStroke.Thickness = 1
+    closeStroke.Transparency = 0.3
+    closeStroke.Parent = closeBtn
+
+    local countBox = Instance.new("Frame")
+    countBox.Size = UDim2.new(1, -28, 0, 34)
+    countBox.Position = UDim2.fromOffset(14, 48)
+    countBox.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+    countBox.BackgroundTransparency = 0.25
+    countBox.BorderSizePixel = 0
+    countBox.Parent = panel
+
+    local countCorner = Instance.new("UICorner")
+    countCorner.CornerRadius = UDim.new(0, 12)
+    countCorner.Parent = countBox
+
+    local countGrad = makeGradient(
+        countBox,
+        Color3.fromRGB(12, 12, 14),
+        Color3.fromRGB(100, 100, 108),
+        Color3.fromRGB(235, 235, 240),
+        0
+    )
+    table.insert(gradients, countGrad)
+
+    countLabel = Instance.new("TextLabel")
+    countLabel.Size = UDim2.new(1, -18, 1, 0)
+    countLabel.Position = UDim2.fromOffset(10, 0)
+    countLabel.BackgroundTransparency = 1
+    countLabel.Text = "当前地图姜饼: 0"
+    countLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    countLabel.TextSize = 13
+    countLabel.Font = Enum.Font.GothamMedium
+    countLabel.TextXAlignment = Enum.TextXAlignment.Left
+    countLabel.Parent = countBox
+
     local toggleBtn = Instance.new("TextButton")
-    toggleBtn.Size = UDim2.new(1, -20, 0, 36)
-    toggleBtn.Position = UDim2.fromOffset(10, 40)
-    toggleBtn.BackgroundColor3 = Color3.fromRGB(34, 150, 92)
-    toggleBtn.Text = "自动连捡: 开"
-    toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    toggleBtn.TextSize = 14
+    toggleBtn.Size = UDim2.new(1, -28, 0, 40)
+    toggleBtn.Position = UDim2.fromOffset(14, 90)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    toggleBtn.Text = "持续传送: 开启"
+    toggleBtn.TextColor3 = Color3.fromRGB(12, 12, 15)
+    toggleBtn.TextSize = 15
     toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.AutoButtonColor = true
     toggleBtn.BorderSizePixel = 0
     toggleBtn.Parent = panel
-    local tc = Instance.new("UICorner")
-    tc.CornerRadius = UDim.new(0, 8)
-    tc.Parent = toggleBtn
 
-    local manualBtn = Instance.new("TextButton")
-    manualBtn.Size = UDim2.new(1, -20, 0, 30)
-    manualBtn.Position = UDim2.fromOffset(10, 82)
-    manualBtn.BackgroundColor3 = Color3.fromRGB(52, 112, 190)
-    manualBtn.Text = "清空跳过并立刻重扫"
-    manualBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    manualBtn.TextSize = 12
-    manualBtn.Font = Enum.Font.Gotham
-    manualBtn.BorderSizePixel = 0
-    manualBtn.Parent = panel
-    local mc = Instance.new("UICorner")
-    mc.CornerRadius = UDim.new(0, 8)
-    mc.Parent = manualBtn
+    local toggleCorner = Instance.new("UICorner")
+    toggleCorner.CornerRadius = UDim.new(1, 0)
+    toggleCorner.Parent = toggleBtn
 
-    statusLabel = Instance.new("TextLabel")
-    statusLabel.Size = UDim2.new(1, -20, 0, 40)
-    statusLabel.Position = UDim2.fromOffset(10, 118)
-    statusLabel.BackgroundTransparency = 1
-    statusLabel.Text = "已传: 0\n坐标: 无"
-    statusLabel.TextColor3 = Color3.fromRGB(190, 200, 215)
-    statusLabel.TextSize = 12
-    statusLabel.Font = Enum.Font.Gotham
-    statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-    statusLabel.Parent = panel
+    local toggleGrad = makeGradient(
+        toggleBtn,
+        Color3.fromRGB(22, 22, 26),
+        Color3.fromRGB(118, 118, 126),
+        Color3.fromRGB(248, 248, 252),
+        0
+    )
+    table.insert(gradients, toggleGrad)
 
-    toggleBtn.Activated:Connect(function()
-        autoEnabled = not autoEnabled
-        toggleBtn.Text = autoEnabled and "自动连捡: 开" or "自动连捡: 关"
-        toggleBtn.BackgroundColor3 = autoEnabled and Color3.fromRGB(34, 150, 92) or Color3.fromRGB(120, 45, 45)
-    end)
+    local toggleStroke = Instance.new("UIStroke")
+    toggleStroke.Color = Color3.fromRGB(255, 255, 255)
+    toggleStroke.Thickness = 1
+    toggleStroke.Transparency = 0.25
+    toggleStroke.Parent = toggleBtn
 
-    manualBtn.Activated:Connect(function()
-        skipUntil = {}
-        skipPos = {}
-        currentTarget = nil
-        didTeleport = false
-        snapFrames = 0
-    end)
+    local author = Instance.new("TextLabel")
+    author.Size = UDim2.new(1, -28, 0, 28)
+    author.Position = UDim2.fromOffset(14, 142)
+    author.BackgroundTransparency = 1
+    author.Text = "作者：无解   QQ：3490168468"
+    author.TextColor3 = Color3.fromRGB(240, 240, 245)
+    author.TextSize = 12
+    author.Font = Enum.Font.Gotham
+    author.TextXAlignment = Enum.TextXAlignment.Center
+    author.Parent = panel
 
-    local dragging, dragStart, startPos = false, nil, nil
-    title.InputBegan:Connect(function(input)
+    local authorStroke = Instance.new("UIStroke")
+    authorStroke.Color = Color3.fromRGB(0, 0, 0)
+    authorStroke.Thickness = 1.2
+    authorStroke.Transparency = 0.4
+    authorStroke.Parent = author
+
+    local resizeHandle = Instance.new("TextButton")
+    resizeHandle.Size = UDim2.fromOffset(30, 30)
+    resizeHandle.Position = UDim2.new(1, -32, 1, -32)
+    resizeHandle.BackgroundTransparency = 1
+    resizeHandle.Text = "◢"
+    resizeHandle.TextColor3 = Color3.fromRGB(248, 248, 252)
+    resizeHandle.TextSize = 20
+    resizeHandle.Font = Enum.Font.GothamBold
+    resizeHandle.BorderSizePixel = 0
+    resizeHandle.Parent = panel
+
+    local restoreBtn = Instance.new("TextButton")
+    restoreBtn.Size = UDim2.fromOffset(RESTORE_W, RESTORE_H)
+    restoreBtn.Position = UDim2.fromOffset(18, 90)
+    restoreBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    restoreBtn.Text = "展开"
+    restoreBtn.TextColor3 = Color3.fromRGB(18, 18, 22)
+    restoreBtn.TextSize = 15
+    restoreBtn.Font = Enum.Font.GothamBold
+    restoreBtn.BorderSizePixel = 0
+    restoreBtn.Visible = false
+    restoreBtn.Parent = gui
+
+    local restoreScale = Instance.new("UIScale")
+    restoreScale.Scale = 1
+    restoreScale.Parent = restoreBtn
+
+    local restoreCorner = Instance.new("UICorner")
+    restoreCorner.CornerRadius = UDim.new(1, 0)
+    restoreCorner.Parent = restoreBtn
+
+    local restoreGrad = makeGradient(
+        restoreBtn,
+        Color3.fromRGB(16, 16, 18),
+        Color3.fromRGB(125, 125, 132),
+        Color3.fromRGB(245, 245, 250),
+        45
+    )
+    table.insert(gradients, restoreGrad)
+
+    local restoreStroke = Instance.new("UIStroke")
+    restoreStroke.Color = Color3.fromRGB(255, 255, 255)
+    restoreStroke.Thickness = 1.2
+    restoreStroke.Transparency = 0.2
+    restoreStroke.Parent = restoreBtn
+
+    local function getViewport()
+        local cam = Workspace.CurrentCamera
+        return cam and cam.ViewportSize or Vector2.new(800, 450)
+    end
+
+    local function clampFrame(frame, w, h, extraScale)
+        local vp = getViewport()
+        local s = (scale.Scale > 0 and scale.Scale or 1) * (extraScale or 1)
+        local maxX = math.max(0, vp.X - w * s)
+        local maxY = math.max(0, vp.Y - h * s)
+        local pos = frame.Position
+        local x = math.clamp(pos.X.Offset, 0, maxX)
+        local y = math.clamp(pos.Y.Offset, 0, maxY)
+        frame.Position = UDim2.fromOffset(x, y)
+    end
+
+    local items = {
+        {obj = title,        px = {0, 14},   py = {0, 8},   sx = {1, -96}, sy = {0, 34}},
+        {obj = minBtn,       px = {1, -62},  py = {0, 12},  sx = {0, 26},  sy = {0, 26}},
+        {obj = closeBtn,     px = {1, -32},  py = {0, 12},  sx = {0, 26},  sy = {0, 26}},
+        {obj = countBox,     px = {0, 14},   py = {0, 48},  sx = {1, -28}, sy = {0, 34}},
+        {obj = toggleBtn,    px = {0, 14},   py = {0, 90},  sx = {1, -28}, sy = {0, 40}},
+        {obj = author,       px = {0, 14},   py = {0, 142}, sx = {1, -28}, sy = {0, 28}},
+        {obj = resizeHandle, px = {1, -32},  py = {1, -32}, sx = {0, 30},  sy = {0, 30}},
+    }
+
+    local function applyLayout(w, h)
+        local rx = w / BASE_W
+        local ry = h / BASE_H
+        local s = math.min(rx, ry)
+        for _, it in ipairs(items) do
+            it.obj.Position = UDim2.new(it.px[1], it.px[2] * rx, it.py[1], it.py[2] * ry)
+            it.obj.Size = UDim2.new(it.sx[1], it.sx[2] * rx, it.sy[1], it.sy[2] * ry)
+        end
+        title.TextSize = math.clamp(15 * s, 11, 26)
+        countLabel.TextSize = math.clamp(13 * s, 9, 22)
+        toggleBtn.TextSize = math.clamp(15 * s, 10, 24)
+        author.TextSize = math.clamp(12 * s, 8, 20)
+        resizeHandle.TextSize = math.clamp(20 * s, 14, 30)
+        minBtn.TextSize = math.clamp(18 * s, 12, 24)
+        closeBtn.TextSize = math.clamp(18 * s, 12, 24)
+        restoreBtn.TextSize = math.clamp(15 * s, 11, 22)
+    end
+
+    local dragging = false
+    local dragStart, startPos = nil, nil
+
+    table.insert(uiConns, title.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
             dragging = true
             dragStart = input.Position
             startPos = panel.Position
         end
-    end)
-    UIS.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement) then
-            local delta = input.Position - dragStart
-            panel.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-        end
-    end)
-    UIS.InputEnded:Connect(function(input)
+    end))
+
+    local restoreActive = false
+    local restoreMoved = false
+    local restoreStart, restorePos = nil, nil
+
+    table.insert(uiConns, restoreBtn.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-            dragging = false
+            restoreActive = true
+            restoreMoved = false
+            restoreStart = input.Position
+            restorePos = restoreBtn.Position
         end
-    end)
+    end))
+
+    local resizing = false
+    local resizeStart, startSize = nil, nil
+
+    table.insert(uiConns, resizeHandle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            resizing = true
+            resizeStart = input.Position
+            startSize = Vector2.new(curW, curH)
+        end
+    end))
+
+    local function openPanel()
+        if panel.Visible then return end
+        restoreBtn.Visible = false
+        restoreActive = false
+        restoreMoved = false
+
+        -- 同步到展开按钮拖动后的当前位置
+        panel.Position = restoreBtn.Position
+        clampFrame(panel, curW, curH, 1)
+
+        panel.Visible = true
+        panelScale.Scale = 0.72
+
+        local info = TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+        TweenService:Create(panelScale, info, {Scale = 1}):Play()
+    end
+
+    table.insert(uiConns, UIS.InputChanged:Connect(function(input)
+        local isTouch = input.UserInputType == Enum.UserInputType.Touch
+        local isMouse = input.UserInputType == Enum.UserInputType.MouseMovement
+        if not (isTouch or isMouse) then return end
+
+        local s = scale.Scale > 0 and scale.Scale or 1
+
+        if dragging then
+            local delta = input.Position - dragStart
+            panel.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X / s, startPos.Y.Scale, startPos.Y.Offset + delta.Y / s)
+            clampFrame(panel, curW, curH, panelScale.Scale)
+        elseif resizing then
+            local delta = input.Position - resizeStart
+            curW = math.clamp(startSize.X + delta.X / s, 175, 420)
+            curH = math.clamp(startSize.Y + delta.Y / s, 140, 360)
+            panel.Size = UDim2.fromOffset(curW, curH)
+            applyLayout(curW, curH)
+            clampFrame(panel, curW, curH, panelScale.Scale)
+        elseif restoreActive then
+            local delta = input.Position - restoreStart
+            if not restoreMoved and delta.Magnitude > 8 then
+                restoreMoved = true
+            end
+            if restoreMoved then
+                restoreBtn.Position = UDim2.new(restorePos.X.Scale, restorePos.X.Offset + delta.X / s, restorePos.Y.Scale, restorePos.Y.Offset + delta.Y / s)
+                clampFrame(restoreBtn, RESTORE_W, RESTORE_H, restoreScale.Scale)
+                -- 实时同步面板位置，展开时不会再跳回旧位置
+                panel.Position = restoreBtn.Position
+            end
+        end
+    end))
+
+    table.insert(uiConns, UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            if restoreActive then
+                local wasTap = not restoreMoved
+                restoreActive = false
+                restoreMoved = false
+                if wasTap then
+                    openPanel()
+                end
+            end
+            dragging = false
+            resizing = false
+        end
+    end))
+
+    table.insert(uiConns, toggleBtn.Activated:Connect(function()
+        autoEnabled = not autoEnabled
+        if autoEnabled then
+            toggleBtn.Text = "持续传送: 开启"
+        else
+            toggleBtn.Text = "持续传送: 关闭"
+            currentTarget = nil
+        end
+    end))
+
+    local tweenInfo = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+
+    table.insert(uiConns, minBtn.Activated:Connect(function()
+        dragging = false
+        resizing = false
+        local p = panel.Position
+        panel.Visible = false
+
+        restoreBtn.Position = p
+        clampFrame(restoreBtn, RESTORE_W, RESTORE_H, 1)
+        restoreBtn.Visible = true
+        restoreBtn.TextTransparency = 1
+        restoreScale.Scale = 0.6
+
+        TweenService:Create(restoreScale, tweenInfo, {Scale = 1}):Play()
+        TweenService:Create(restoreBtn, tweenInfo, {TextTransparency = 0}):Play()
+    end))
+
+    table.insert(uiConns, closeBtn.Activated:Connect(function()
+        stopAndDestroy(gui)
+    end))
+
+    local gradTime = 0
+    table.insert(uiConns, RunService.RenderStepped:Connect(function(dt)
+        gradTime = gradTime + dt
+        local off = Vector2.new(
+            math.sin(gradTime * 1.7) * 0.55,
+            math.cos(gradTime * 1.2) * 0.35
+        )
+        for _, g in ipairs(gradients) do
+            if g and g.Parent then
+                g.Offset = off
+            end
+        end
+    end))
+
+    local function updateScale()
+        local vp = getViewport()
+        local s = math.min(vp.X / 760, vp.Y / 440)
+        scale.Scale = math.clamp(s, 0.85, 1.25)
+        if panel.Visible then
+            clampFrame(panel, curW, curH, panelScale.Scale)
+        end
+        if restoreBtn.Visible then
+            clampFrame(restoreBtn, RESTORE_W, RESTORE_H, restoreScale.Scale)
+        end
+    end
+
+    updateScale()
+    if Workspace.CurrentCamera then
+        table.insert(uiConns, Workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale))
+    end
+
+    clampFrame(panel, curW, curH, 1)
+    applyLayout(curW, curH)
+    return gui
 end
 
-createUI()
-
-task.spawn(function()
-    while true do
-        if statusLabel then
-            statusLabel.Text = ("已传: %d\n坐标: %s"):format(tpCount, lastPosText)
-        end
-        task.wait(0.1)
-    end
-end)
-
-print("逐帧连捡已启动")
+local mainGui = createUI()
+print("已启动")
