@@ -1,16 +1,22 @@
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local lp = Players.LocalPlayer
 
 local autoEnabled = true
 local boundContainer = nil
-local running = false
 local tpCount = 0
 local lastPosText = "无"
 local statusLabel = nil
-local finished = setmetatable({}, {__mode = "k"})
-local tpToken = 0
+
+local frameCount = 0
+local currentTarget = nil
+local targetOrigin = Vector3.zero
+local didTeleport = false
+local snapFrames = 0
+local skipUntil = {}
+local skipPos = {}
 
 local function getRoot()
     local char = lp.Character
@@ -39,175 +45,128 @@ local function posReady(pos)
     return true
 end
 
-local function isCookieValid(c)
+local function isValidCookie(c)
     return c and c.Parent
         and c:IsA("BasePart")
-        and c.Name:match("^Cookie") ~= nil
-        and boundContainer ~= nil
-        and c:IsDescendantOf(boundContainer)
+        and c.Name:match("^Cookie%d+$") ~= nil
         and c.Transparency < 0.9
+        and posReady(c.Position)
 end
 
--- 同步防冲突传送：只保留最新一次，自动作废上一条
-local function teleportTo(pos, holdTime)
-    if not posReady(pos) then return end
+local function applyTeleport(root, destPos)
+    if not root or not posReady(destPos) then return end
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    root.CFrame = CFrame.new(destPos)
+    tpCount = tpCount + 1
+    lastPosText = ("%.0f,%.0f,%.0f"):format(destPos.X, destPos.Y, destPos.Z)
+end
+
+local function pickNextCookie(root)
+    if not boundContainer or not boundContainer.Parent then return nil end
+    local myPos = root.Position
+    local best, bestDist = nil, math.huge
+
+    for _, c in ipairs(boundContainer:GetChildren()) do
+        if isValidCookie(c) then
+            local pos = c.Position
+            -- 对象池复用到新位置时自动解除跳过
+            local oldPos = skipPos[c]
+            if oldPos and (pos - oldPos).Magnitude > 5 then
+                skipUntil[c] = nil
+                skipPos[c] = nil
+            end
+            if not skipUntil[c] or frameCount >= skipUntil[c] then
+                local d = (pos - myPos).Magnitude
+                if d < bestDist then
+                    best, bestDist = c, d
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- 逐帧主循环
+RunService.RenderStepped:Connect(function()
+    frameCount = frameCount + 1
+    if not autoEnabled then return end
+
+    if not boundContainer or not boundContainer.Parent then
+        local thrown = Workspace:FindFirstChild("Thrown")
+        boundContainer = thrown and thrown:FindFirstChild("GingerbreadVisuals")
+        if not boundContainer then return end
+    end
+
     local char, root = getRoot()
     if not char or not root then return end
 
-    tpToken = tpToken + 1
-    local myToken = tpToken
-
-    tpCount = tpCount + 1
-    lastPosText = ("%.0f,%.0f,%.0f"):format(pos.X, pos.Y, pos.Z)
-
-    task.spawn(function()
-        local dest = CFrame.new(pos)
-        local t = 0
-        local limit = holdTime or 0.12
-        while t < limit and tpToken == myToken do
-            char, root = getRoot()
-            if not char or not root then break end
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
-            root.CFrame = dest
-            task.wait(0.025)
-            t = t + 0.025
-        end
-    end)
-end
-
-local function getCandidates()
-    local list = {}
-    if not boundContainer or not boundContainer.Parent then return list end
-    local _, root = getRoot()
-    local myPos = root and root.Position
-
-    for _, c in ipairs(boundContainer:GetDescendants()) do
-        if isCookieValid(c) and not finished[c] and posReady(c.Position) then
-            table.insert(list, c)
-        end
+    -- 当前目标失效（被吸附销毁/透明隐藏/移出容器），当帧切下一个
+    if currentTarget and not isValidCookie(currentTarget) then
+        currentTarget = nil
+        didTeleport = false
+        snapFrames = 0
     end
 
-    if myPos then
-        table.sort(list, function(a, b)
-            return (a.Position - myPos).Magnitude < (b.Position - myPos).Magnitude
-        end)
-    end
-    return list
-end
-
--- 锁定单只姜饼：没捡完一直传它，捡完立刻返回去下一只
-local function pickupOne(target)
-    local startPos = target.Position
-    local elapsed = 0
-    local tpTimer = 0
-    local nearTimer = 0
-    local step = 0.05
-
-    while running and autoEnabled do
-        if not isCookieValid(target) then
-            finished[target] = true
+    -- 没有目标时当帧扫描并选最近的一只
+    if not currentTarget then
+        local nextCookie = pickNextCookie(root)
+        if nextCookie then
+            currentTarget = nextCookie
+            targetOrigin = nextCookie.Position
+            didTeleport = false
+            snapFrames = 0
+        else
             return
         end
-
-        local pos = target.Position
-        if not posReady(pos) then
-            task.wait(step)
-            elapsed = elapsed + step
-            if elapsed > 2.5 then
-                finished[target] = true
-                return
-            end
-        else
-            -- 如果姜饼开始移动（被吸附飞向玩家），不再往原位传，等它消失
-            if (pos - startPos).Magnitude > 1.8 then
-                task.wait(step)
-                elapsed = elapsed + step
-                if elapsed > 2.0 then
-                    finished[target] = true
-                    return
-                end
-            else
-                local _, root = getRoot()
-                local myPos = root and root.Position
-                local dist = myPos and (pos - myPos).Magnitude or 999
-
-                if dist > 2.2 then
-                    -- 离得远，传过去（带高度偏移防卡地板）
-                    tpTimer = tpTimer - step
-                    if tpTimer <= 0 then
-                        teleportTo(pos + Vector3.new(0, 2.0, 0), 0.1)
-                        tpTimer = 0.18
-                    end
-                else
-                    -- 已经贴近，先等自动吸附；没动静就压低高度贴脸
-                    nearTimer = nearTimer + step
-                    if nearTimer >= 0.2 and nearTimer < 0.25 then
-                        teleportTo(pos + Vector3.new(0, 0.4, 0), 0.1)
-                    elseif nearTimer >= 0.25 then
-                        tpTimer = tpTimer - step
-                        if tpTimer <= 0 then
-                            teleportTo(pos + Vector3.new(0, 0.4, 0), 0.08)
-                            tpTimer = 0.2
-                        end
-                    end
-                end
-                task.wait(step)
-                elapsed = elapsed + step
-                if elapsed > 2.8 then
-                    finished[target] = true
-                    return
-                end
-            end
-        end
     end
-end
 
-local function startLoop()
-    if running then return end
-    running = true
-    task.spawn(function()
-        local emptyTime = 0
-        while running do
-            if not autoEnabled then
-                emptyTime = 0
-                task.wait(0.1)
-            else
-                local list = getCandidates()
-                if #list == 0 then
-                    emptyTime = emptyTime + 0.08
-                    if emptyTime > 2.0 then
-                        break
-                    end
-                    task.wait(0.08)
-                else
-                    emptyTime = 0
-                    local target = list[1]
-                    pickupOne(target)
-                    task.wait(0.03)
-                end
-            end
+    -- 锁定当前目标
+    local pos = currentTarget.Position
+    if not posReady(pos) then return end
+
+    local moved = (pos - targetOrigin).Magnitude
+    local dist = (pos - root.Position).Magnitude
+
+    -- 姜饼开始位移（正在吸附向玩家），停手等它消失，逐帧盯着
+    if moved > 0.8 then
+        snapFrames = snapFrames + 1
+        if snapFrames > 45 then
+            skipUntil[currentTarget] = frameCount + 30
+            skipPos[currentTarget] = pos
+            currentTarget = nil
+            didTeleport = false
+            snapFrames = 0
         end
-        running = false
-    end)
-end
-
-local function ensureContainer()
-    if boundContainer and boundContainer.Parent then return boundContainer end
-    local thrown = Workspace:FindFirstChild("Thrown")
-    local visuals = thrown and thrown:FindFirstChild("GingerbreadVisuals")
-    if visuals then
-        boundContainer = visuals
-        visuals.DescendantAdded:Connect(function(d)
-            if d:IsA("BasePart") and d.Name:match("^Cookie") then
-                finished[d] = nil
-                if autoEnabled then startLoop() end
-            end
-        end)
-        return visuals
+        return
     end
-    return nil
-end
+
+    -- 还没传过或者被弹开，直接按当前帧贴过去
+    if not didTeleport then
+        applyTeleport(root, pos + Vector3.new(0, 2.2, 0))
+        didTeleport = true
+        snapFrames = 0
+        return
+    end
+
+    -- 传过去后等吸附；分段降高贴脸，每15帧一档
+    snapFrames = snapFrames + 1
+    if snapFrames == 15 then
+        applyTeleport(root, pos + Vector3.new(0, 0.8, 0))
+    elseif snapFrames == 30 then
+        applyTeleport(root, pos)
+    elseif snapFrames == 45 then
+        -- 还没吸附，疑似不可拾取或高度偏差，跳过30帧换下一只
+        skipUntil[currentTarget] = frameCount + 30
+        skipPos[currentTarget] = pos
+        currentTarget = nil
+        didTeleport = false
+        snapFrames = 0
+    elseif dist > 6 then
+        -- 半路被物理拉走，立刻拉回
+        applyTeleport(root, pos + Vector3.new(0, 1.5, 0))
+    end
+end)
 
 -- PE UI
 local function createUI()
@@ -234,7 +193,7 @@ local function createUI()
     title.Size = UDim2.new(1, 0, 0, 32)
     title.BackgroundColor3 = Color3.fromRGB(32, 36, 46)
     title.BorderSizePixel = 0
-    title.Text = "姜饼连捡 [PE]"
+    title.Text = "姜饼逐帧连捡 [PE]"
     title.TextColor3 = Color3.fromRGB(235, 240, 250)
     title.TextSize = 14
     title.Font = Enum.Font.GothamBold
@@ -258,7 +217,7 @@ local function createUI()
     manualBtn.Size = UDim2.new(1, -20, 0, 30)
     manualBtn.Position = UDim2.fromOffset(10, 82)
     manualBtn.BackgroundColor3 = Color3.fromRGB(52, 112, 190)
-    manualBtn.Text = "重置并扫描全部姜饼"
+    manualBtn.Text = "清空跳过并立刻重扫"
     manualBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
     manualBtn.TextSize = 12
     manualBtn.Font = Enum.Font.Gotham
@@ -283,15 +242,14 @@ local function createUI()
         autoEnabled = not autoEnabled
         toggleBtn.Text = autoEnabled and "自动连捡: 开" or "自动连捡: 关"
         toggleBtn.BackgroundColor3 = autoEnabled and Color3.fromRGB(34, 150, 92) or Color3.fromRGB(120, 45, 45)
-        if autoEnabled then startLoop() end
     end)
 
     manualBtn.Activated:Connect(function()
-        finished = setmetatable({}, {__mode = "k"})
-        tpToken = tpToken + 1
-        running = false
-        task.wait(0.05)
-        startLoop()
+        skipUntil = {}
+        skipPos = {}
+        currentTarget = nil
+        didTeleport = false
+        snapFrames = 0
     end)
 
     local dragging, dragStart, startPos = false, nil, nil
@@ -322,15 +280,8 @@ task.spawn(function()
         if statusLabel then
             statusLabel.Text = ("已传: %d\n坐标: %s"):format(tpCount, lastPosText)
         end
-        ensureContainer()
-        -- 定时轮询防对象池复用不出 ChildAdded
-        if autoEnabled and not running and boundContainer then
-            if #getCandidates() > 0 then
-                startLoop()
-            end
-        end
-        task.wait(0.18)
+        task.wait(0.1)
     end
 end)
 
-print("防冲突连捡已启动")
+print("逐帧连捡已启动")
