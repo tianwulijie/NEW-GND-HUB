@@ -459,7 +459,6 @@ local function createUI()
         restoreActive = false
         restoreMoved = false
 
-        -- 同步到展开按钮拖动后的当前位置
         panel.Position = restoreBtn.Position
         clampFrame(panel, curW, curH, 1)
 
@@ -496,7 +495,6 @@ local function createUI()
             if restoreMoved then
                 restoreBtn.Position = UDim2.new(restorePos.X.Scale, restorePos.X.Offset + delta.X / s, restorePos.Y.Scale, restorePos.Y.Offset + delta.Y / s)
                 clampFrame(restoreBtn, RESTORE_W, RESTORE_H, restoreScale.Scale)
-                -- 实时同步面板位置，展开时不会再跳回旧位置
                 panel.Position = restoreBtn.Position
             end
         end
