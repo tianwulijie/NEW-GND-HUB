@@ -9,7 +9,7 @@ local running = false
 local tpCount = 0
 local lastPosText = "无"
 local statusLabel = nil
-local ignored = setmetatable({}, {__mode = "k"})
+local done = setmetatable({}, {__mode = "k"})
 
 local function getRoot()
     local char = lp.Character
@@ -38,27 +38,25 @@ local function posReady(pos)
     return true
 end
 
-local function isCookieBase(c)
+local function isCookieTarget(c)
     return c and c.Parent
         and c:IsA("BasePart")
         and c.Name:match("^Cookie") ~= nil
         and c:IsDescendantOf(boundContainer)
         and c.Transparency < 0.9
-        and not ignored[c]
 end
 
--- 单次传送到指定坐标，不持续覆盖吸附后的移动
 local function doTeleport(pos)
-    if not posReady(pos) then return false end
+    if not posReady(pos) then return end
     local char, root = getRoot()
-    if not char then return false end
+    if not char then return end
 
     tpCount = tpCount + 1
     lastPosText = ("%.0f,%.0f,%.0f"):format(pos.X, pos.Y, pos.Z)
 
     task.spawn(function()
         local dest = CFrame.new(pos)
-        for i = 1, 4 do
+        for i = 1, 3 do
             char, root = getRoot()
             if not char then break end
             if root then
@@ -71,22 +69,17 @@ local function doTeleport(pos)
             task.wait(0.03)
         end
     end)
-    return true
 end
 
-local function getCandidateCookies()
+local function getCandidates()
     local list = {}
     if not boundContainer or not boundContainer.Parent then return list end
     local _, root = getRoot()
     local myPos = root and root.Position
 
     for _, c in ipairs(boundContainer:GetDescendants()) do
-        if isCookieBase(c) then
-            if myPos and (c.Position - myPos).Magnitude < 2.2 then
-                -- 已经在角色身上/正在消失，不当作下一个远端目标
-            elseif posReady(c.Position) then
-                table.insert(list, c)
-            end
+        if isCookieTarget(c) and not done[c] and posReady(c.Position) then
+            table.insert(list, c)
         end
     end
 
@@ -98,48 +91,69 @@ local function getCandidateCookies()
     return list
 end
 
--- 锁定一只姜饼：没捡完就一直处理它，捡完（消失/移出容器/变透明）立刻返回去下一只
 local function pickOne(target)
-    local startTime = os.clock()
-    local initialPos = target.Position
-    local lastTp = 0
+    local initPos = target.Position
+    local elapsed = 0
+    local nearTime = 0
+    local waitMoveTime = 0
+    local tpCooldown = 0
+    local lowered = false
 
     while running and autoEnabled do
-        if not isCookieBase(target) then
+        if not isCookieTarget(target) then
+            done[target] = true
             return
         end
 
         local pos = target.Position
         if not posReady(pos) then
             task.wait(0.05)
+            elapsed = elapsed + 0.05
+            if elapsed > 3.5 then
+                done[target] = true
+                return
+            end
         else
             local _, root = getRoot()
-            if not root then
+            local rpos = root and root.Position
+            local dist = rpos and (pos - rpos).Magnitude or 999
+            local moved = (pos - initPos).Magnitude
+
+            if moved > 1.2 then
+                -- 已经开始吸附/飞向玩家，停手等它消失，不再回传
+                waitMoveTime = waitMoveTime + 0.05
                 task.wait(0.05)
-            else
-                local myPos = root.Position
-                local dist = (pos - myPos).Magnitude
-                local movedFromInitial = (pos - initialPos).Magnitude
-
-                if dist < 2.2 or (movedFromInitial > 1.5 and dist < 5) then
-                    -- 已经开始吸附到身上，停手等它消失
-                    task.wait(0.05)
-                else
-                    -- 没捡完或距离不够，传送到它那里
-                    local now = os.clock()
-                    if dist > 4.2 or now - lastTp > 0.35 then
-                        lastTp = now
-                        doTeleport(pos + Vector3.new(0, 2.8, 0))
-                    end
-                    task.wait(0.05)
+                if waitMoveTime > 1.5 then
+                    done[target] = true
+                    return
                 end
+            elseif dist <= 2.5 then
+                -- 人已经在附近，给吸附留时间；0.3秒没动静就降高贴脸
+                nearTime = nearTime + 0.05
+                if not lowered and nearTime >= 0.3 then
+                    lowered = true
+                    doTeleport(pos + Vector3.new(0, 0.5, 0))
+                end
+                task.wait(0.05)
+                if nearTime > 1.2 then
+                    done[target] = true
+                    return
+                end
+            else
+                -- 距离远且没动，按固定步长冷却传过去
+                tpCooldown = tpCooldown - 0.05
+                if tpCooldown <= 0 then
+                    doTeleport(pos + Vector3.new(0, 2.0, 0))
+                    tpCooldown = 0.25
+                end
+                task.wait(0.05)
             end
-        end
 
-        -- 单只最多追 2.5 秒，超时防卡死在池化/不可拾取对象上
-        if os.clock() - startTime > 2.5 then
-            ignored[target] = true
-            return
+            elapsed = elapsed + 0.05
+            if elapsed > 3.5 then
+                done[target] = true
+                return
+            end
         end
     end
 end
@@ -148,20 +162,18 @@ local function startLoop()
     if running then return end
     running = true
     task.spawn(function()
-        local emptySince = nil
+        local emptyTime = 0
         while running do
             if not autoEnabled then
                 task.wait(0.1)
             else
-                local list = getCandidateCookies()
+                local list = getCandidates()
                 if #list == 0 then
-                    if not emptySince then emptySince = os.clock() end
-                    if os.clock() - emptySince > 1.2 then
-                        break
-                    end
+                    emptyTime = emptyTime + 0.1
+                    if emptyTime > 1.2 then break end
                     task.wait(0.1)
                 else
-                    emptySince = nil
+                    emptyTime = 0
                     local target = list[1]
                     pickOne(target)
                     task.wait(0.03)
@@ -183,7 +195,7 @@ local function ensureContainer()
                 if autoEnabled then startLoop() end
             end
         end)
-        if autoEnabled and #getCandidateCookies() > 0 then
+        if autoEnabled and #getCandidates() > 0 then
             startLoop()
         end
         return visuals
@@ -216,7 +228,7 @@ local function createUI()
     title.Size = UDim2.new(1, 0, 0, 32)
     title.BackgroundColor3 = Color3.fromRGB(32, 36, 46)
     title.BorderSizePixel = 0
-    title.Text = "姜饼逐个连捡 [PE]"
+    title.Text = "姜饼顺序连捡 [PE]"
     title.TextColor3 = Color3.fromRGB(235, 240, 250)
     title.TextSize = 14
     title.Font = Enum.Font.GothamBold
@@ -240,7 +252,7 @@ local function createUI()
     manualBtn.Size = UDim2.new(1, -20, 0, 30)
     manualBtn.Position = UDim2.fromOffset(10, 82)
     manualBtn.BackgroundColor3 = Color3.fromRGB(52, 112, 190)
-    manualBtn.Text = "立刻扫描全部姜饼"
+    manualBtn.Text = "重置并扫描全部姜饼"
     manualBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
     manualBtn.TextSize = 12
     manualBtn.Font = Enum.Font.Gotham
@@ -269,7 +281,7 @@ local function createUI()
     end)
 
     manualBtn.Activated:Connect(function()
-        ignored = setmetatable({}, {__mode = "k"})
+        done = setmetatable({}, {__mode = "k"})
         running = false
         task.wait(0.05)
         startLoop()
@@ -314,4 +326,4 @@ lp.CharacterAdded:Connect(function()
     if autoEnabled then startLoop() end
 end)
 
-print("逐个连捡已启动")
+print("顺序连捡已启动")
