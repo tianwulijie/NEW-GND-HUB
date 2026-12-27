@@ -1,0 +1,342 @@
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local UIS = game:GetService("UserInputService")
+local lp = Players.LocalPlayer
+
+local COOLDOWN = 0.25
+local autoEnabled = true
+local lastTeleport = 0
+local tpCount = 0
+local boundContainer = nil
+local lastPosText = "无"
+
+-- 获取角色和根部件，兼容 Workspace.Live 自定义模型
+local function getRoot()
+    local char = lp.Character
+    if not char or not char.Parent then
+        local live = Workspace:FindFirstChild("Live")
+        if live then
+            char = live:FindFirstChild(lp.Name)
+        end
+    end
+    if not char then return nil, nil end
+
+    local hum = char:FindFirstChild("Humanoid") or char:FindFirstChildWhichIsA("Humanoid", true)
+    local root = char:FindFirstChild("HumanoidRootPart")
+        or (hum and hum.RootPart)
+        or char.PrimaryPart
+        or char:FindFirstChildWhichIsA("BasePart", true)
+    return char, root
+end
+
+-- UI 构建
+local function createUI()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "KaneCookieTP"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+
+    local ok = pcall(function()
+        gui.Parent = game:GetService("CoreGui")
+    end)
+    if not ok or not gui.Parent then
+        gui.Parent = lp:WaitForChild("PlayerGui")
+    end
+
+    local scale = Instance.new("UIScale")
+    scale.Parent = gui
+
+    local panel = Instance.new("Frame")
+    panel.Name = "Panel"
+    panel.Size = UDim2.fromOffset(220, 172)
+    panel.Position = UDim2.fromOffset(16, 88)
+    panel.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
+    panel.BackgroundTransparency = 0.08
+    panel.BorderSizePixel = 0
+    panel.ClipsDescendants = true
+    panel.Parent = gui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 10)
+    corner.Parent = panel
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(70, 78, 95)
+    stroke.Thickness = 1.2
+    stroke.Parent = panel
+
+    local header = Instance.new("Frame")
+    header.Name = "Header"
+    header.Size = UDim2.new(1, 0, 0, 38)
+    header.BackgroundColor3 = Color3.fromRGB(32, 36, 46)
+    header.BorderSizePixel = 0
+    header.Parent = panel
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -44, 1, 0)
+    title.Position = UDim2.fromOffset(12, 0)
+    title.BackgroundTransparency = 1
+    title.Text = "姜饼传送 [PE]"
+    title.TextColor3 = Color3.fromRGB(235, 240, 250)
+    title.TextSize = 15
+    title.Font = Enum.Font.GothamBold
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = header
+
+    local minBtn = Instance.new("TextButton")
+    minBtn.Name = "MinBtn"
+    minBtn.Size = UDim2.fromOffset(34, 30)
+    minBtn.Position = UDim2.new(1, -38, 0, 4)
+    minBtn.BackgroundColor3 = Color3.fromRGB(50, 56, 70)
+    minBtn.Text = "-"
+    minBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    minBtn.TextSize = 20
+    minBtn.Font = Enum.Font.GothamBold
+    minBtn.AutoButtonColor = true
+    minBtn.BorderSizePixel = 0
+    minBtn.Parent = header
+
+    local minCorner = Instance.new("UICorner")
+    minCorner.CornerRadius = UDim.new(0, 6)
+    minCorner.Parent = minBtn
+
+    local body = Instance.new("Frame")
+    body.Name = "Body"
+    body.Size = UDim2.new(1, -20, 1, -48)
+    body.Position = UDim2.fromOffset(10, 44)
+    body.BackgroundTransparency = 1
+    body.Parent = panel
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "ToggleBtn"
+    toggleBtn.Size = UDim2.new(1, 0, 0, 44)
+    toggleBtn.Position = UDim2.fromOffset(0, 0)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(34, 150, 92)
+    toggleBtn.Text = "自动传送: 开"
+    toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    toggleBtn.TextSize = 16
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.AutoButtonColor = true
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.Parent = body
+
+    local togCorner = Instance.new("UICorner")
+    togCorner.CornerRadius = UDim.new(0, 8)
+    togCorner.Parent = toggleBtn
+
+    local scanBtn = Instance.new("TextButton")
+    scanBtn.Name = "ScanBtn"
+    scanBtn.Size = UDim2.new(1, 0, 0, 36)
+    scanBtn.Position = UDim2.fromOffset(0, 52)
+    scanBtn.BackgroundColor3 = Color3.fromRGB(52, 112, 190)
+    scanBtn.Text = "扫描现存姜饼并传送"
+    scanBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    scanBtn.TextSize = 14
+    scanBtn.Font = Enum.Font.GothamMedium
+    scanBtn.AutoButtonColor = true
+    scanBtn.BorderSizePixel = 0
+    scanBtn.Parent = body
+
+    local scanCorner = Instance.new("UICorner")
+    scanCorner.CornerRadius = UDim.new(0, 8)
+    scanCorner.Parent = scanBtn
+
+    local statusLabel = Instance.new("TextLabel")
+    statusLabel.Name = "Status"
+    statusLabel.Size = UDim2.new(1, 0, 0, 50)
+    statusLabel.Position = UDim2.fromOffset(2, 94)
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.Text = "容器: 等待绑定\n已传: 0 次"
+    statusLabel.TextColor3 = Color3.fromRGB(190, 200, 215)
+    statusLabel.TextSize = 13
+    statusLabel.Font = Enum.Font.Gotham
+    statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    statusLabel.TextYAlignment = Enum.TextYAlignment.Top
+    statusLabel.Parent = body
+
+    -- 适配手机屏幕缩放
+    local function updateScale()
+        local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(800, 450)
+        local s = math.min(vp.X / 720, vp.Y / 420)
+        scale.Scale = math.clamp(s, 0.85, 1.25)
+    end
+    updateScale()
+    if workspace.CurrentCamera then
+        workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
+    end
+
+    -- 刷新状态
+    local function refreshStatus()
+        local bindText = boundContainer and "已绑定" or "等待"
+        statusLabel.Text = ("容器: %s\n已传: %d 次\n坐标: %s"):format(bindText, tpCount, lastPosText)
+    end
+
+    -- 标题栏拖动
+    local dragging = false
+    local dragStartPos = Vector2.zero
+    local startOffset = Vector2.zero
+
+    header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            dragStartPos = Vector2.new(input.Position.X, input.Position.Y)
+            startOffset = Vector2.new(panel.Position.X.Offset, panel.Position.Y.Offset)
+        end
+    end)
+
+    UIS.InputChanged:Connect(function(input)
+        if not dragging then return end
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStartPos
+            local s = scale.Scale > 0 and scale.Scale or 1
+            local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(800, 450)
+            local nx = math.clamp(startOffset.X + delta.X / s, 0, vp.X / s - 40)
+            local ny = math.clamp(startOffset.Y + delta.Y / s, 0, vp.Y / s - 40)
+            panel.Position = UDim2.fromOffset(nx, ny)
+        end
+    end)
+
+    UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+
+    -- 最小化切换
+    local minimized = false
+    minBtn.Activated:Connect(function()
+        minimized = not minimized
+        if minimized then
+            body.Visible = false
+            panel.Size = UDim2.fromOffset(150, 38)
+            minBtn.Text = "+"
+        else
+            body.Visible = true
+            panel.Size = UDim2.fromOffset(220, 172)
+            minBtn.Text = "-"
+        end
+    end)
+
+    return gui, panel, toggleBtn, scanBtn, refreshStatus
+end
+
+local gui, panel, toggleBtn, scanBtn, refreshStatus = createUI()
+
+-- 传送逻辑
+local function teleportTo(target)
+    if not target or not target:IsA("BasePart") then return end
+    local now = os.clock()
+    if now - lastTeleport < COOLDOWN then return end
+    lastTeleport = now
+
+    local char, root = getRoot()
+    if not char then return end
+
+    tpCount = tpCount + 1
+    local p = target.Position
+    lastPosText = ("%.0f,%.0f,%.0f"):format(p.X, p.Y, p.Z)
+    refreshStatus()
+
+    task.spawn(function()
+        for i = 1, 5 do
+            char, root = getRoot()
+            if not char or not target or not target.Parent then break end
+            local dest = target.CFrame
+            if root then
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+                root.CFrame = dest
+            else
+                pcall(function()
+                    char:PivotTo(dest)
+                end)
+            end
+            task.wait(0.03)
+        end
+    end)
+end
+
+local function isCookiePart(obj)
+    return obj and obj:IsA("BasePart") and obj.Name:match("^Cookie") ~= nil
+end
+
+local function extractTarget(obj)
+    if isCookiePart(obj) then return obj end
+    if obj and obj:IsA("Model") and obj.Name:match("^Cookie") then
+        return obj:FindFirstChildWhichIsA("BasePart", true)
+    end
+    return nil
+end
+
+local function onAdded(d)
+    if not autoEnabled then return end
+    local target = extractTarget(d)
+    if target then
+        teleportTo(target)
+    end
+end
+
+local function ensureContainer()
+    if boundContainer and boundContainer.Parent then return boundContainer end
+    local thrown = Workspace:FindFirstChild("Thrown")
+    local visuals = thrown and thrown:FindFirstChild("GingerbreadVisuals")
+    if visuals then
+        boundContainer = visuals
+        visuals.ChildAdded:Connect(onAdded)
+        refreshStatus()
+        return visuals
+    end
+    return nil
+end
+
+-- 扫描现存最近姜饼
+local function scanAndTeleport()
+    ensureContainer()
+    if not boundContainer then return end
+
+    local _, root = getRoot()
+    local myPos = root and root.Position or nil
+    local best, bestDist = nil, math.huge
+
+    for _, c in ipairs(boundContainer:GetChildren()) do
+        local part = extractTarget(c)
+        if part then
+            local dist = myPos and (part.Position - myPos).Magnitude or 0
+            if dist < bestDist then
+                best, bestDist = part, dist
+            end
+        end
+    end
+
+    if best then
+        lastTeleport = 0
+        teleportTo(best)
+    end
+end
+
+toggleBtn.Activated:Connect(function()
+    autoEnabled = not autoEnabled
+    if autoEnabled then
+        toggleBtn.Text = "自动传送: 开"
+        toggleBtn.BackgroundColor3 = Color3.fromRGB(34, 150, 92)
+    else
+        toggleBtn.Text = "自动传送: 关"
+        toggleBtn.BackgroundColor3 = Color3.fromRGB(120, 45, 45)
+    end
+end)
+
+scanBtn.Activated:Connect(scanAndTeleport)
+
+lp.CharacterAdded:Connect(function()
+    lastTeleport = 0
+end)
+
+refreshStatus()
+
+-- 持续保活容器绑定，防止切换场景后丢失
+task.spawn(function()
+    while true do
+        ensureContainer()
+        task.wait(0.5)
+    end
+end)
