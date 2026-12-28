@@ -3,8 +3,8 @@ local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
-local lp = Players.LocalPlayer
 
+local lp = Players.LocalPlayer
 local autoEnabled = true
 local closed = false
 local boundContainer = nil
@@ -14,23 +14,44 @@ local cookieCount = 0
 local countLabel = nil
 local renderConn = nil
 local uiConns = {}
-
-local BASE_W, BASE_H = 240, 190
-local curW, curH = 200, 162
+local BASE_W, BASE_H = 240, 300
+local curW, curH = 200, 262
 local RESTORE_W, RESTORE_H = 64, 38
+
+local SINK_DEPTH = 2.6
+
+local customTeleportPos = nil
+local prePickupPos = nil
+local wasPicking = false
+local lastChar = nil
+
+-- ===== 活动传送配置 =====
+local RACE_POS = Vector3.new(289.06256103515627, 440.6453857421875, 354.5760498046875)
+local RACE_PARTY_LIFETIME = 60
+local RACE_LEAD_TIME = 8
+local raceEnabled = true
+local raceArmed = false
+local racePartySeenAt = 0
+local raceDone = false
+local raceTimerSource = nil
+local raceTimerType = nil
+local raceCountdown = nil
+local raceFallback = false
+local raceStatus = nil
+local raceRescanAt = 0
+local raceHoldPickup = false
 
 local function getRoot()
     local char = lp.Character
     if not char or not char.Parent then
         local live = Workspace:FindFirstChild("Live")
-        if live then char = live:FindFirstChild(lp.Name) end
+        if live then
+            char = live:FindFirstChild(lp.Name)
+        end
     end
     if not char then return nil, nil end
     local hum = char:FindFirstChild("Humanoid") or char:FindFirstChildWhichIsA("Humanoid", true)
-    local root = char:FindFirstChild("HumanoidRootPart")
-        or (hum and hum.RootPart)
-        or char.PrimaryPart
-        or char:FindFirstChildWhichIsA("BasePart", true)
+    local root = char:FindFirstChild("HumanoidRootPart") or (hum and hum.RootPart) or char.PrimaryPart or char:FindFirstChildWhichIsA("BasePart", true)
     return char, root
 end
 
@@ -43,11 +64,7 @@ local function validPos(pos)
 end
 
 local function isValidCookie(c)
-    return c and c.Parent
-        and c:IsA("BasePart")
-        and c.Name:match("^Cookie%d+$") ~= nil
-        and c.Transparency < 0.9
-        and validPos(c.Position)
+    return c and c.Parent and c:IsA("BasePart") and c.Name:match("^Cookie%d+$") ~= nil and c.Transparency < 0.9 and validPos(c.Position)
 end
 
 local function scanCookies(root)
@@ -55,68 +72,257 @@ local function scanCookies(root)
     local myPos = root and root.Position or Vector3.zero
     local best, bestDist = nil, math.huge
     local count = 0
-
     for _, c in ipairs(boundContainer:GetChildren()) do
         if c and c:IsA("BasePart") and c.Name:match("^Cookie%d+$") and c.Transparency < 0.9 and validPos(c.Position) then
             count = count + 1
             if root then
                 local d = (c.Position - myPos).Magnitude
-                if d < bestDist then
-                    best, bestDist = c, d
-                end
+                if d < bestDist then best, bestDist = c, d end
             end
         end
     end
     return best, count
 end
 
+local function getParty()
+    local map = Workspace:FindFirstChild("Map")
+    if not map then return nil end
+    local christmas = map:FindFirstChild("Christmas")
+    if not christmas then return nil end
+    local lobby = christmas:FindFirstChild("RaceLobby")
+    if not lobby then return nil end
+    local qb = lobby:FindFirstChild("QueueBox")
+    if not qb then return nil end
+    return qb:FindFirstChild("Party")
+end
+
+local function getRaceSignTimeLabel()
+    local map = Workspace:FindFirstChild("Map")
+    local christmas = map and map:FindFirstChild("Christmas")
+    local lobby = christmas and christmas:FindFirstChild("RaceLobby")
+    local sign = lobby and lobby:FindFirstChild("Sign")
+    local sg = sign and sign:FindFirstChild("SurfaceGui")
+    local panel = sg and sg:FindFirstChild("Panel")
+    local timeLabel = panel and panel:FindFirstChild("Time")
+    if timeLabel and (timeLabel:IsA("TextLabel") or timeLabel:IsA("TextButton")) then
+        return timeLabel
+    end
+    return nil
+end
+
+local function getPartyPos(party)
+    if not party then return nil end
+    if party:IsA("BasePart") then return party.Position end
+    for _, d in ipairs(party:GetDescendants()) do
+        if d:IsA("BasePart") then return d.Position end
+    end
+    return nil
+end
+
 local function stopAndDestroy(gui)
     closed = true
     autoEnabled = false
-    if renderConn then
-        renderConn:Disconnect()
-        renderConn = nil
-    end
-    for _, conn in ipairs(uiConns) do
-        pcall(function() conn:Disconnect() end)
-    end
+    if renderConn then renderConn:Disconnect() renderConn = nil end
+    for _, conn in ipairs(uiConns) do pcall(function() conn:Disconnect() end) end
     table.clear(uiConns)
-    if gui then
-        pcall(function() gui:Destroy() end)
+    if gui then pcall(function() gui:Destroy() end) end
+end
+
+local function sinkUnderGround(targetPos, char)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {char}
+    local hit = Workspace:Raycast(targetPos + Vector3.new(0, 8, 0), Vector3.new(0, -60, 0), params)
+    local groundY = hit and hit.Position.Y or targetPos.Y
+    return Vector3.new(targetPos.X, groundY - SINK_DEPTH, targetPos.Z)
+end
+
+local function teleportTo(pos, root)
+    if not root or not pos or not validPos(pos) then return end
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    root.CFrame = CFrame.new(pos)
+end
+
+local function parseCountdown(text)
+    if not text or text == "" then return nil end
+    text = tostring(text)
+    local m, s = text:match("(%d+):(%d%d)")
+    if m and s then
+        local v = tonumber(m) * 60 + tonumber(s)
+        if v and v >= 0 and v <= 1800 then return v end
     end
+    local n = text:match("(%d+)%s*秒")
+    if n then
+        local v = tonumber(n)
+        if v and v >= 0 and v <= 1800 then return v end
+    end
+    n = text:match("剩余[^%d]*(%d+)")
+    if n then
+        local v = tonumber(n)
+        if v and v >= 0 and v <= 1800 then return v end
+    end
+    local pure = text:match("^%s*(%d+)%s*$")
+    if pure then
+        local v = tonumber(pure)
+        if v and v >= 0 and v <= 1800 then return v end
+    end
+    return nil
+end
+
+local function formatRaceTime(sec)
+    local s = math.max(0, math.floor(sec + 0.5))
+    local m = math.floor(s / 60)
+    local r = s % 60
+    if m > 0 then
+        return ("%d分钟%d秒"):format(m, r)
+    else
+        return ("%d秒"):format(r)
+    end
+end
+
+local function findRaceTimer(party)
+    local direct = getRaceSignTimeLabel()
+    if direct and parseCountdown(direct.Text) then
+        return direct, "text"
+    end
+    if party then
+        for _, d in ipairs(party:GetDescendants()) do
+            if d:IsA("TextLabel") or d:IsA("TextButton") then
+                if parseCountdown(d.Text) then return d, "text" end
+            elseif d:IsA("IntValue") or d:IsA("NumberValue") then
+                local v = tonumber(d.Value)
+                if v and v >= 0 and v <= 1800 then return d, "value" end
+            end
+        end
+    end
+    return nil, nil
+end
+
+local function readRaceTimer(source, typ)
+    if not source or not source.Parent then return nil end
+    if typ == "text" then
+        return parseCountdown(source.Text)
+    elseif typ == "value" then
+        local v = tonumber(source.Value)
+        if v and v >= 0 and v <= 1800 then return v end
+    end
+    return nil
 end
 
 renderConn = RunService.RenderStepped:Connect(function(dt)
     if closed then return end
-
     if not boundContainer or not boundContainer.Parent then
         local thrown = Workspace:FindFirstChild("Thrown")
         boundContainer = thrown and thrown:FindFirstChild("GingerbreadVisuals")
-        if not boundContainer then return end
     end
-
     local char, root = getRoot()
     if not char or not root then return end
 
-    local nearest, count = scanCookies(root)
-    cookieCount = count
+    if char ~= lastChar then
+        lastChar = char
+        wasPicking = false
+        prePickupPos = nil
+        currentTarget = nil
+    end
 
-    if autoEnabled then
-        if currentTarget and not isValidCookie(currentTarget) then
-            currentTarget = nil
+    -- ===== 活动传送逻辑 =====
+    raceHoldPickup = false
+    if raceEnabled then
+        local party = getParty()
+        local directLabel = getRaceSignTimeLabel()
+        local remaining = nil
+
+        if directLabel then
+            remaining = parseCountdown(directLabel.Text)
+            if remaining then
+                raceTimerSource = directLabel
+                raceTimerType = "text"
+                raceArmed = true
+                raceFallback = false
+            end
         end
 
-        if not currentTarget then
-            currentTarget = nearest
+        if remaining == nil then
+            if party then
+                if not raceArmed then
+                    raceArmed = true
+                    racePartySeenAt = os.clock()
+                    raceDone = false
+                    raceTimerSource, raceTimerType = findRaceTimer(party)
+                    raceRescanAt = os.clock() + 1
+                end
+                if raceTimerSource and not raceTimerSource.Parent then
+                    raceTimerSource = nil
+                    raceTimerType = nil
+                end
+                if (not raceTimerSource) and os.clock() >= raceRescanAt then
+                    raceTimerSource, raceTimerType = findRaceTimer(party)
+                    raceRescanAt = os.clock() + 1
+                end
+                remaining = readRaceTimer(raceTimerSource, raceTimerType)
+                if remaining == nil then
+                    remaining = RACE_PARTY_LIFETIME - (os.clock() - racePartySeenAt)
+                    raceFallback = true
+                else
+                    raceFallback = false
+                end
+            else
+                raceArmed = false
+                raceTimerSource = nil
+                raceTimerType = nil
+                raceCountdown = nil
+                raceFallback = false
+            end
         end
 
-        if currentTarget then
-            local p = currentTarget.Position
-            if validPos(p) then
-                local dest = p + Vector3.new(0, 2.2, 0)
-                root.AssemblyLinearVelocity = Vector3.zero
-                root.AssemblyAngularVelocity = Vector3.zero
-                root.CFrame = CFrame.new(dest)
+        if remaining ~= nil then
+            raceCountdown = remaining
+            if remaining > 30 then
+                raceDone = false
+            end
+            if remaining <= RACE_LEAD_TIME then
+                raceHoldPickup = true
+                if not raceDone then
+                    local dest = RACE_POS or getPartyPos(party)
+                    if dest and validPos(dest) then
+                        teleportTo(dest, root)
+                        raceDone = true
+                    end
+                end
+            end
+        end
+    end
+
+    -- ===== 姜饼拾取逻辑（活动临近时暂停）=====
+    if boundContainer and boundContainer.Parent then
+        local nearest, count = scanCookies(root)
+        cookieCount = count
+
+        if autoEnabled and not raceHoldPickup then
+            if currentTarget and not isValidCookie(currentTarget) then
+                currentTarget = nil
+            end
+            if not currentTarget then currentTarget = nearest end
+
+            if currentTarget then
+                if not wasPicking then
+                    prePickupPos = root.Position
+                    wasPicking = true
+                end
+                local p = currentTarget.Position
+                if validPos(p) then
+                    local dest = sinkUnderGround(p, char)
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.AssemblyAngularVelocity = Vector3.zero
+                    root.CFrame = CFrame.new(dest)
+                end
+            else
+                if wasPicking and count == 0 then
+                    wasPicking = false
+                    local backTo = customTeleportPos or prePickupPos
+                    teleportTo(backTo, root)
+                end
             end
         end
     end
@@ -126,6 +332,15 @@ renderConn = RunService.RenderStepped:Connect(function(dt)
         uiAccum = 0
         if countLabel then
             countLabel.Text = ("当前地图姜饼: %d"):format(cookieCount)
+        end
+        if raceStatus then
+            if not raceEnabled then
+                raceStatus.Text = "活动: 已关闭"
+            elseif raceCountdown then
+                raceStatus.Text = ("活动剩余: %s"):format(formatRaceTime(raceCountdown))
+            else
+                raceStatus.Text = "活动: 未找到"
+            end
         end
     end
 end)
@@ -148,12 +363,13 @@ local function createUI()
     gui.ResetOnSpawn = false
     gui.IgnoreGuiInset = true
     local ok = pcall(function() gui.Parent = game:GetService("CoreGui") end)
-    if not ok or not gui.Parent then gui.Parent = lp:WaitForChild("PlayerGui") end
+    if not ok or not gui.Parent then
+        gui.Parent = lp:WaitForChild("PlayerGui")
+    end
 
     local scale = Instance.new("UIScale")
     scale.Scale = 1
     scale.Parent = gui
-
     local gradients = {}
 
     local panel = Instance.new("Frame")
@@ -281,12 +497,12 @@ local function createUI()
     countLabel.Parent = countBox
 
     local toggleBtn = Instance.new("TextButton")
-    toggleBtn.Size = UDim2.new(1, -28, 0, 40)
+    toggleBtn.Size = UDim2.new(1, -28, 0, 36)
     toggleBtn.Position = UDim2.fromOffset(14, 90)
     toggleBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
     toggleBtn.Text = "持续传送: 开启"
     toggleBtn.TextColor3 = Color3.fromRGB(12, 12, 15)
-    toggleBtn.TextSize = 15
+    toggleBtn.TextSize = 14
     toggleBtn.Font = Enum.Font.GothamBold
     toggleBtn.AutoButtonColor = true
     toggleBtn.BorderSizePixel = 0
@@ -307,15 +523,94 @@ local function createUI()
 
     local toggleStroke = Instance.new("UIStroke")
     toggleStroke.Color = Color3.fromRGB(255, 255, 255)
-    toggleStroke.Thickness = 1
-    toggleStroke.Transparency = 0.25
+    toggleStroke.Thickness = 1.2
+    toggleStroke.Transparency = 0.2
     toggleStroke.Parent = toggleBtn
+
+    local raceBtn = Instance.new("TextButton")
+    raceBtn.Size = UDim2.new(1, -28, 0, 36)
+    raceBtn.Position = UDim2.fromOffset(14, 134)
+    raceBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    raceBtn.Text = "活动传送: 开启"
+    raceBtn.TextColor3 = Color3.fromRGB(12, 12, 15)
+    raceBtn.TextSize = 14
+    raceBtn.Font = Enum.Font.GothamBold
+    raceBtn.AutoButtonColor = true
+    raceBtn.BorderSizePixel = 0
+    raceBtn.Parent = panel
+
+    local raceCorner = Instance.new("UICorner")
+    raceCorner.CornerRadius = UDim.new(1, 0)
+    raceCorner.Parent = raceBtn
+
+    local raceGrad = makeGradient(
+        raceBtn,
+        Color3.fromRGB(22, 22, 26),
+        Color3.fromRGB(118, 118, 126),
+        Color3.fromRGB(248, 248, 252),
+        0
+    )
+    table.insert(gradients, raceGrad)
+
+    local raceStroke = Instance.new("UIStroke")
+    raceStroke.Color = Color3.fromRGB(255, 255, 255)
+    raceStroke.Thickness = 1.2
+    raceStroke.Transparency = 0.2
+    raceStroke.Parent = raceBtn
+
+    raceStatus = Instance.new("TextLabel")
+    raceStatus.Size = UDim2.new(1, -28, 0, 30)
+    raceStatus.Position = UDim2.fromOffset(14, 178)
+    raceStatus.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+    raceStatus.BackgroundTransparency = 0.35
+    raceStatus.BorderSizePixel = 0
+    raceStatus.Text = "活动: 未找到"
+    raceStatus.TextColor3 = Color3.fromRGB(255, 255, 255)
+    raceStatus.TextSize = 12
+    raceStatus.Font = Enum.Font.GothamMedium
+    raceStatus.TextXAlignment = Enum.TextXAlignment.Center
+    raceStatus.Parent = panel
+
+    local statusCorner = Instance.new("UICorner")
+    statusCorner.CornerRadius = UDim.new(0, 10)
+    statusCorner.Parent = raceStatus
+
+    local teleportBtn = Instance.new("TextButton")
+    teleportBtn.Size = UDim2.new(1, -28, 0, 36)
+    teleportBtn.Position = UDim2.fromOffset(14, 214)
+    teleportBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    teleportBtn.Text = "生成传送点"
+    teleportBtn.TextColor3 = Color3.fromRGB(12, 12, 15)
+    teleportBtn.TextSize = 14
+    teleportBtn.Font = Enum.Font.GothamBold
+    teleportBtn.AutoButtonColor = true
+    teleportBtn.BorderSizePixel = 0
+    teleportBtn.Parent = panel
+
+    local tpCorner = Instance.new("UICorner")
+    tpCorner.CornerRadius = UDim.new(1, 0)
+    tpCorner.Parent = teleportBtn
+
+    local tpGrad = makeGradient(
+        teleportBtn,
+        Color3.fromRGB(22, 22, 26),
+        Color3.fromRGB(118, 118, 126),
+        Color3.fromRGB(248, 248, 252),
+        0
+    )
+    table.insert(gradients, tpGrad)
+
+    local tpStroke = Instance.new("UIStroke")
+    tpStroke.Color = Color3.fromRGB(255, 255, 255)
+    tpStroke.Thickness = 1.2
+    tpStroke.Transparency = 0.2
+    tpStroke.Parent = teleportBtn
 
     local author = Instance.new("TextLabel")
     author.Size = UDim2.new(1, -28, 0, 28)
-    author.Position = UDim2.fromOffset(14, 142)
+    author.Position = UDim2.fromOffset(14, 260)
     author.BackgroundTransparency = 1
-    author.Text = "作者：无解   QQ：3490168468"
+    author.Text = "作者：无解 QQ：3490168468"
     author.TextColor3 = Color3.fromRGB(240, 240, 245)
     author.TextSize = 12
     author.Font = Enum.Font.Gotham
@@ -391,13 +686,16 @@ local function createUI()
     end
 
     local items = {
-        {obj = title,        px = {0, 14},   py = {0, 8},   sx = {1, -96}, sy = {0, 34}},
-        {obj = minBtn,       px = {1, -62},  py = {0, 12},  sx = {0, 26},  sy = {0, 26}},
-        {obj = closeBtn,     px = {1, -32},  py = {0, 12},  sx = {0, 26},  sy = {0, 26}},
-        {obj = countBox,     px = {0, 14},   py = {0, 48},  sx = {1, -28}, sy = {0, 34}},
-        {obj = toggleBtn,    px = {0, 14},   py = {0, 90},  sx = {1, -28}, sy = {0, 40}},
-        {obj = author,       px = {0, 14},   py = {0, 142}, sx = {1, -28}, sy = {0, 28}},
-        {obj = resizeHandle, px = {1, -32},  py = {1, -32}, sx = {0, 30},  sy = {0, 30}},
+        {obj = title, px = {0, 14}, py = {0, 8}, sx = {1, -96}, sy = {0, 34}},
+        {obj = minBtn, px = {1, -62}, py = {0, 12}, sx = {0, 26}, sy = {0, 26}},
+        {obj = closeBtn, px = {1, -32}, py = {0, 12}, sx = {0, 26}, sy = {0, 26}},
+        {obj = countBox, px = {0, 14}, py = {0, 48}, sx = {1, -28}, sy = {0, 34}},
+        {obj = toggleBtn, px = {0, 14}, py = {0, 90}, sx = {1, -28}, sy = {0, 36}},
+        {obj = raceBtn, px = {0, 14}, py = {0, 134}, sx = {1, -28}, sy = {0, 36}},
+        {obj = raceStatus, px = {0, 14}, py = {0, 178}, sx = {1, -28}, sy = {0, 30}},
+        {obj = teleportBtn, px = {0, 14}, py = {0, 214}, sx = {1, -28}, sy = {0, 36}},
+        {obj = author, px = {0, 14}, py = {0, 260}, sx = {1, -28}, sy = {0, 28}},
+        {obj = resizeHandle, px = {1, -32}, py = {1, -32}, sx = {0, 30}, sy = {0, 30}},
     }
 
     local function applyLayout(w, h)
@@ -410,7 +708,10 @@ local function createUI()
         end
         title.TextSize = math.clamp(15 * s, 11, 26)
         countLabel.TextSize = math.clamp(13 * s, 9, 22)
-        toggleBtn.TextSize = math.clamp(15 * s, 10, 24)
+        toggleBtn.TextSize = math.clamp(14 * s, 10, 22)
+        raceBtn.TextSize = math.clamp(14 * s, 10, 22)
+        raceStatus.TextSize = math.clamp(12 * s, 9, 20)
+        teleportBtn.TextSize = math.clamp(14 * s, 10, 22)
         author.TextSize = math.clamp(12 * s, 8, 20)
         resizeHandle.TextSize = math.clamp(20 * s, 14, 30)
         minBtn.TextSize = math.clamp(18 * s, 12, 24)
@@ -420,7 +721,6 @@ local function createUI()
 
     local dragging = false
     local dragStart, startPos = nil, nil
-
     table.insert(uiConns, title.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
             dragging = true
@@ -432,7 +732,6 @@ local function createUI()
     local restoreActive = false
     local restoreMoved = false
     local restoreStart, restorePos = nil, nil
-
     table.insert(uiConns, restoreBtn.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
             restoreActive = true
@@ -444,7 +743,6 @@ local function createUI()
 
     local resizing = false
     local resizeStart, startSize = nil, nil
-
     table.insert(uiConns, resizeHandle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
             resizing = true
@@ -458,13 +756,10 @@ local function createUI()
         restoreBtn.Visible = false
         restoreActive = false
         restoreMoved = false
-
         panel.Position = restoreBtn.Position
         clampFrame(panel, curW, curH, 1)
-
         panel.Visible = true
         panelScale.Scale = 0.72
-
         local info = TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
         TweenService:Create(panelScale, info, {Scale = 1}):Play()
     end
@@ -473,9 +768,7 @@ local function createUI()
         local isTouch = input.UserInputType == Enum.UserInputType.Touch
         local isMouse = input.UserInputType == Enum.UserInputType.MouseMovement
         if not (isTouch or isMouse) then return end
-
         local s = scale.Scale > 0 and scale.Scale or 1
-
         if dragging then
             local delta = input.Position - dragStart
             panel.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X / s, startPos.Y.Scale, startPos.Y.Offset + delta.Y / s)
@@ -483,7 +776,7 @@ local function createUI()
         elseif resizing then
             local delta = input.Position - resizeStart
             curW = math.clamp(startSize.X + delta.X / s, 175, 420)
-            curH = math.clamp(startSize.Y + delta.Y / s, 140, 360)
+            curH = math.clamp(startSize.Y + delta.Y / s, 260, 460)
             panel.Size = UDim2.fromOffset(curW, curH)
             applyLayout(curW, curH)
             clampFrame(panel, curW, curH, panelScale.Scale)
@@ -506,9 +799,7 @@ local function createUI()
                 local wasTap = not restoreMoved
                 restoreActive = false
                 restoreMoved = false
-                if wasTap then
-                    openPanel()
-                end
+                if wasTap then openPanel() end
             end
             dragging = false
             resizing = false
@@ -522,23 +813,46 @@ local function createUI()
         else
             toggleBtn.Text = "持续传送: 关闭"
             currentTarget = nil
+            if wasPicking then
+                wasPicking = false
+                local backTo = customTeleportPos or prePickupPos
+                if backTo and validPos(backTo) then
+                    local _, r = getRoot()
+                    if r then teleportTo(backTo, r) end
+                end
+            end
+        end
+    end))
+
+    table.insert(uiConns, raceBtn.Activated:Connect(function()
+        raceEnabled = not raceEnabled
+        raceBtn.Text = raceEnabled and "活动传送: 开启" or "活动传送: 关闭"
+    end))
+
+    table.insert(uiConns, teleportBtn.Activated:Connect(function()
+        if customTeleportPos then
+            customTeleportPos = nil
+            teleportBtn.Text = "生成传送点"
+        else
+            local _, r = getRoot()
+            if r and validPos(r.Position) then
+                customTeleportPos = r.Position
+                teleportBtn.Text = "清除传送点"
+            end
         end
     end))
 
     local tweenInfo = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-
     table.insert(uiConns, minBtn.Activated:Connect(function()
         dragging = false
         resizing = false
         local p = panel.Position
         panel.Visible = false
-
         restoreBtn.Position = p
         clampFrame(restoreBtn, RESTORE_W, RESTORE_H, 1)
         restoreBtn.Visible = true
         restoreBtn.TextTransparency = 1
         restoreScale.Scale = 0.6
-
         TweenService:Create(restoreScale, tweenInfo, {Scale = 1}):Play()
         TweenService:Create(restoreBtn, tweenInfo, {TextTransparency = 0}):Play()
     end))
@@ -550,14 +864,9 @@ local function createUI()
     local gradTime = 0
     table.insert(uiConns, RunService.RenderStepped:Connect(function(dt)
         gradTime = gradTime + dt
-        local off = Vector2.new(
-            math.sin(gradTime * 1.7) * 0.55,
-            math.cos(gradTime * 1.2) * 0.35
-        )
+        local off = Vector2.new(math.sin(gradTime * 1.7) * 0.55, math.cos(gradTime * 1.2) * 0.35)
         for _, g in ipairs(gradients) do
-            if g and g.Parent then
-                g.Offset = off
-            end
+            if g and g.Parent then g.Offset = off end
         end
     end))
 
@@ -565,12 +874,8 @@ local function createUI()
         local vp = getViewport()
         local s = math.min(vp.X / 760, vp.Y / 440)
         scale.Scale = math.clamp(s, 0.85, 1.25)
-        if panel.Visible then
-            clampFrame(panel, curW, curH, panelScale.Scale)
-        end
-        if restoreBtn.Visible then
-            clampFrame(restoreBtn, RESTORE_W, RESTORE_H, restoreScale.Scale)
-        end
+        if panel.Visible then clampFrame(panel, curW, curH, panelScale.Scale) end
+        if restoreBtn.Visible then clampFrame(restoreBtn, RESTORE_W, RESTORE_H, restoreScale.Scale) end
     end
 
     updateScale()
