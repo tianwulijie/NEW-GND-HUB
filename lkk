@@ -1,0 +1,230 @@
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local lp = Players.LocalPlayer
+local autoFish = true
+local state = "idle"
+local stateAt = os.clock()
+local cooldownUntil = 0
+local holdActive = false
+local lastActionAt = 0
+local DEADZONE = 8
+
+local statusLabel
+
+local function fire(sig, ...)
+    if not sig then return end
+    if type(firesignal) == "function" then
+        pcall(firesignal, sig, ...)
+    else
+        pcall(function() sig:Fire(...) end)
+    end
+end
+
+local function getPrompt()
+    local map = Workspace:FindFirstChild("Map")
+    local xmas = map and map:FindFirstChild("Christmas")
+    local ice = xmas and xmas:FindFirstChild("ICE")
+    local spot = ice and ice:FindFirstChild("FishingSpot")
+    return spot and spot:FindFirstChild("FishingPrompt")
+end
+
+local function getSpecialBtn()
+    local pg = lp:FindFirstChild("PlayerGui")
+    local tg = pg and pg:FindFirstChild("TouchGui")
+    local tcf = tg and tg:FindFirstChild("TouchControlFrame")
+    local jb = tcf and tcf:FindFirstChild("JumpButton")
+    return jb and jb:FindFirstChild("RSpecialButton")
+end
+
+local function btnCenter(b)
+    local p = b.AbsolutePosition
+    local s = b.AbsoluteSize
+    return p.X + s.X * 0.5, p.Y + s.Y * 0.5
+end
+
+local function hasExclaim()
+    local thrown = Workspace:FindFirstChild("Thrown")
+    local fx = thrown and thrown:FindFirstChild("FishingFX")
+    local mark = fx and fx:FindFirstChild("ExclamationMark")
+    if not mark then return false end
+    for _, d in ipairs(mark:GetDescendants()) do
+        if d:IsA("BasePart") and d.Transparency < 0.95 then
+            return true
+        end
+    end
+    return false
+end
+
+local function getMinigame()
+    local pg = lp:FindFirstChild("PlayerGui")
+    local gui = pg and pg:FindFirstChild("FishingMinigame")
+    if not gui then return nil end
+    local root = gui:FindFirstChild("Root")
+    if not root then return nil end
+    local bar = root:FindFirstChild("Bar")
+    local track = bar and bar:FindFirstChild("Track")
+    if not track then track = root:FindFirstChild("Track", true) end
+    if not track then return nil end
+    local hook = track:FindFirstChild("Hook")
+    local fish = track:FindFirstChild("Fish")
+    if not hook or not fish then return nil end
+    local prog = root:FindFirstChild("Progress")
+    if prog and prog:IsA("ImageLabel") and prog.ImageTransparency > 0.92 then
+        return nil
+    end
+    return hook, fish
+end
+
+local function setHold(down)
+    if down == holdActive then return end
+    holdActive = down
+    local b = getSpecialBtn()
+    if not b then return end
+    local x, y = btnCenter(b)
+    if down then
+        fire(b.MouseButton1Down, x, y)
+    else
+        fire(b.MouseButton1Up, x, y)
+    end
+end
+
+local function triggerHook()
+    local b = getSpecialBtn()
+    if not b then return end
+    local x, y = btnCenter(b)
+    fire(b.MouseButton1Down, x, y)
+    task.delay(0.08, function()
+        if b and b.Parent then
+            fire(b.MouseButton1Up, x, y)
+            fire(b.Activated)
+        end
+    end)
+    pcall(function()
+        local rs = ReplicatedStorage:FindFirstChild("Fishing")
+        local remote = rs and rs:FindFirstChild("FishingRemote")
+        if remote then
+            remote:FireServer("hook")
+        end
+    end)
+end
+
+-- 极简 UI，全部包在 pcall，防止 UI 报错卡逻辑
+pcall(function()
+    local pg = lp:FindFirstChild("PlayerGui")
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "AutoFishOnly"
+    gui.ResetOnSpawn = false
+    gui.Parent = pg
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.fromOffset(220, 76)
+    frame.Position = UDim2.fromOffset(20, 100)
+    frame.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+    frame.BorderSizePixel = 0
+    frame.Parent = gui
+    Instance.new("UICorner").Parent = frame
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.fromOffset(70, 24)
+    btn.Position = UDim2.fromOffset(140, 8)
+    btn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
+    btn.Text = "开启中"
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.TextSize = 11
+    btn.Parent = frame
+
+    statusLabel = Instance.new("TextLabel")
+    statusLabel.Size = UDim2.new(1, -16, 0, 36)
+    statusLabel.Position = UDim2.fromOffset(8, 34)
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.Text = "idle"
+    statusLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
+    statusLabel.TextSize = 11
+    statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    statusLabel.Parent = frame
+
+    btn.Activated:Connect(function()
+        autoFish = not autoFish
+        btn.Text = autoFish and "开启中" or "已关闭"
+        if not autoFish then
+            setHold(false)
+            state = "idle"
+        end
+    end)
+end)
+
+print("AUTO FISH ONLY LOADED")
+
+RunService.Heartbeat:Connect(function()
+    if not autoFish then return end
+
+    local hook, fish = getMinigame()
+    if hook and fish then
+        if state ~= "minigame" then
+            state = "minigame"
+            stateAt = os.clock()
+            holdActive = false
+        end
+        local hy = hook.AbsolutePosition.Y + hook.AbsoluteSize.Y * 0.5
+        local fy = fish.AbsolutePosition.Y + fish.AbsoluteSize.Y * 0.5
+        local d = hy - fy
+        if d > DEADZONE then
+            setHold(true)
+        elseif d < -DEADZONE then
+            setHold(false)
+        end
+        if statusLabel then
+            statusLabel.Text = ("mini d=%.0f hold=%s"):format(d, tostring(holdActive))
+        end
+        return
+    end
+
+    if state == "minigame" then
+        setHold(false)
+        state = "cooldown"
+        cooldownUntil = os.clock() + 1.5
+        stateAt = os.clock()
+        return
+    end
+
+    if state == "cooldown" then
+        if os.clock() >= cooldownUntil then
+            state = "idle"
+            stateAt = os.clock()
+        end
+        return
+    end
+
+    if state == "idle" then
+        if os.clock() - stateAt > 1.2 then
+            local prompt = getPrompt()
+            if prompt and type(fireproximityprompt) == "function" then
+                pcall(fireproximityprompt, prompt)
+                state = "casted"
+                stateAt = os.clock()
+                if statusLabel then statusLabel.Text = "casted" end
+            end
+        end
+    elseif state == "casted" then
+        if hasExclaim() then
+            if os.clock() - lastActionAt > 0.35 then
+                lastActionAt = os.clock()
+                triggerHook()
+                state = "hooked"
+                stateAt = os.clock()
+                if statusLabel then statusLabel.Text = "hooked" end
+            end
+        elseif os.clock() - stateAt > 15 then
+            state = "cooldown"
+            cooldownUntil = os.clock() + 1.0
+        end
+    elseif state == "hooked" then
+        if os.clock() - stateAt > 2.5 then
+            state = "cooldown"
+            cooldownUntil = os.clock() + 1.5
+        end
+    end
+end)
