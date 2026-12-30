@@ -3,9 +3,11 @@ local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
+local VirtualUser = game:GetService("VirtualUser")
 
 local lp = Players.LocalPlayer
-local autoEnabled = true
+local autoEnabled = false
+local raceEnabled = false
 local closed = false
 local boundContainer = nil
 local currentTarget = nil
@@ -17,7 +19,6 @@ local uiConns = {}
 local BASE_W, BASE_H = 240, 300
 local curW, curH = 200, 262
 local RESTORE_W, RESTORE_H = 64, 38
-
 local SINK_DEPTH = 2.6
 
 local customTeleportPos = nil
@@ -25,11 +26,18 @@ local prePickupPos = nil
 local wasPicking = false
 local lastChar = nil
 
--- ===== 活动传送配置 =====
 local RACE_POS = Vector3.new(289.06256103515627, 440.6453857421875, 354.5760498046875)
 local RACE_PARTY_LIFETIME = 60
 local RACE_LEAD_TIME = 8
-local raceEnabled = true
+local RACE_COOLDOWN = 120
+local RACE_LAPS = 2
+local CHECKPOINTS = {
+    Vector3.new(-72.676, 200.096, -11596.658),
+    Vector3.new(658.992, 197.464, -11236.663),
+    Vector3.new(-641.247, 199.738, -11241.931),
+}
+local FINISH_POS = Vector3.new(722.14, 96.67, -10558.66)
+
 local raceArmed = false
 local racePartySeenAt = 0
 local raceDone = false
@@ -39,15 +47,39 @@ local raceCountdown = nil
 local raceFallback = false
 local raceStatus = nil
 local raceRescanAt = 0
-local raceHoldPickup = false
+local raceActive = false
+local racePhase = "idle"
+local raceRunId = 0
+local raceLap = 1
+local raceCooldownUntil = 0
+
+local function startAntiAfk()
+    if getgenv then
+        if getgenv().KaneAntiAfk then pcall(function() getgenv().KaneAntiAfk:Disconnect() end) end
+        if getgenv().KaneAntiAfkLoop then pcall(function() task.cancel(getgenv().KaneAntiAfkLoop) end) end
+        getgenv().KaneAntiAfk = lp.Idled:Connect(function()
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end)
+        getgenv().KaneAntiAfkLoop = task.spawn(function()
+            while task.wait(240) do
+                pcall(function()
+                    VirtualUser:CaptureController()
+                    VirtualUser:ClickButton2(Vector2.new())
+                end)
+            end
+        end)
+    end
+end
+startAntiAfk()
 
 local function getRoot()
     local char = lp.Character
     if not char or not char.Parent then
         local live = Workspace:FindFirstChild("Live")
-        if live then
-            char = live:FindFirstChild(lp.Name)
-        end
+        if live then char = live:FindFirstChild(lp.Name) end
     end
     if not char then return nil, nil end
     local hum = char:FindFirstChild("Humanoid") or char:FindFirstChildWhichIsA("Humanoid", true)
@@ -108,40 +140,6 @@ local function getRaceSignTimeLabel()
         return timeLabel
     end
     return nil
-end
-
-local function getPartyPos(party)
-    if not party then return nil end
-    if party:IsA("BasePart") then return party.Position end
-    for _, d in ipairs(party:GetDescendants()) do
-        if d:IsA("BasePart") then return d.Position end
-    end
-    return nil
-end
-
-local function stopAndDestroy(gui)
-    closed = true
-    autoEnabled = false
-    if renderConn then renderConn:Disconnect() renderConn = nil end
-    for _, conn in ipairs(uiConns) do pcall(function() conn:Disconnect() end) end
-    table.clear(uiConns)
-    if gui then pcall(function() gui:Destroy() end) end
-end
-
-local function sinkUnderGround(targetPos, char)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = {char}
-    local hit = Workspace:Raycast(targetPos + Vector3.new(0, 8, 0), Vector3.new(0, -60, 0), params)
-    local groundY = hit and hit.Position.Y or targetPos.Y
-    return Vector3.new(targetPos.X, groundY - SINK_DEPTH, targetPos.Z)
-end
-
-local function teleportTo(pos, root)
-    if not root or not pos or not validPos(pos) then return end
-    root.AssemblyLinearVelocity = Vector3.zero
-    root.AssemblyAngularVelocity = Vector3.zero
-    root.CFrame = CFrame.new(pos)
 end
 
 local function parseCountdown(text)
@@ -210,6 +208,146 @@ local function readRaceTimer(source, typ)
     return nil
 end
 
+local function stopAndDestroy(gui)
+    closed = true
+    autoEnabled = false
+    raceEnabled = false
+    raceActive = false
+    raceRunId = raceRunId + 1
+    if renderConn then renderConn:Disconnect() renderConn = nil end
+    for _, conn in ipairs(uiConns) do pcall(function() conn:Disconnect() end) end
+    table.clear(uiConns)
+    if gui then pcall(function() gui:Destroy() end) end
+end
+
+local function sinkUnderGround(targetPos, char)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {char}
+    local hit = Workspace:Raycast(targetPos + Vector3.new(0, 8, 0), Vector3.new(0, -60, 0), params)
+    local groundY = hit and hit.Position.Y or targetPos.Y
+    return Vector3.new(targetPos.X, groundY - SINK_DEPTH, targetPos.Z)
+end
+
+local function teleportTo(pos, root)
+    if not root or not pos or not validPos(pos) then return end
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    root.CFrame = CFrame.new(pos)
+end
+
+local function getGingerbreadLines()
+    local rw = Workspace:FindFirstChild("RaceWorld") or Workspace
+    local lines = rw:FindFirstChild("Gingerbread lines", true)
+    local result = {}
+    if not lines then return result end
+    local kids = lines:GetChildren()
+    table.sort(kids, function(a, b)
+        return (tonumber(a.Name:match("%d+")) or 999) < (tonumber(b.Name:match("%d+")) or 999)
+    end)
+    for _, line in ipairs(kids) do
+        local pts = {}
+        for _, child in ipairs(line:GetChildren()) do
+            local base = child:FindFirstChild("Plane.001", true)
+                or child:FindFirstChild("Sphere", true)
+                or child:FindFirstChildWhichIsA("BasePart", true)
+            local pos = base and base.Position or (child:IsA("Model") and child:GetPivot().Position)
+            if pos then table.insert(pts, {model = child, pos = pos}) end
+        end
+        if #pts > 1 then
+            local minP, maxP = pts[1].pos, pts[1].pos
+            for _, p in ipairs(pts) do
+                if (p.pos.X + p.pos.Z) < (minP.X + minP.Z) then minP = p.pos end
+                if (p.pos.X + p.pos.Z) > (maxP.X + maxP.Z) then maxP = p.pos end
+            end
+            local axis = maxP - minP
+            table.sort(pts, function(a, b)
+                return (a.pos - minP):Dot(axis) < (b.pos - minP):Dot(axis)
+            end)
+        end
+        for _, p in ipairs(pts) do table.insert(result, p) end
+    end
+    return result
+end
+
+local function runRace()
+    if raceActive then return end
+    raceActive = true
+    raceRunId = raceRunId + 1
+    local myRunId = raceRunId
+
+    local function alive()
+        return raceEnabled and not closed and myRunId == raceRunId
+    end
+
+    racePhase = "waiting"
+    local waitStart = os.clock()
+    while alive() do
+        if getParty() == nil then break end
+        if os.clock() - waitStart > 30 then break end
+        task.wait(0.5)
+    end
+
+    if not alive() then
+        raceActive = false
+        racePhase = "idle"
+        return
+    end
+
+    for lap = 1, RACE_LAPS do
+        raceLap = lap
+        racePhase = "pickup"
+        local lines = getGingerbreadLines()
+        for _, line in ipairs(lines) do
+            if not alive() then break end
+            local _, root = getRoot()
+            if root then
+                teleportTo(line.pos, root)
+                task.wait(0.15)
+            end
+        end
+
+        if not alive() then break end
+
+        racePhase = "checkpoint"
+        for _, cp in ipairs(CHECKPOINTS) do
+            if not alive() then break end
+            local _, root = getRoot()
+            if root then
+                teleportTo(cp, root)
+                task.wait(0.45)
+            end
+        end
+
+        if not alive() then break end
+
+        racePhase = "finish"
+        local _, root = getRoot()
+        if root then
+            teleportTo(FINISH_POS, root)
+            task.wait(0.45)
+        end
+
+        if lap < RACE_LAPS and alive() then
+            for i = 5, 1, -1 do
+                if not alive() then break end
+                task.wait(1)
+            end
+        end
+    end
+
+    if alive() then
+        racePhase = "cooldown"
+        raceCooldownUntil = os.clock() + RACE_COOLDOWN
+        while alive() and os.clock() < raceCooldownUntil do
+            task.wait(1)
+        end
+    end
+
+    raceActive = false
+    racePhase = "idle"
+end
+
 renderConn = RunService.RenderStepped:Connect(function(dt)
     if closed then return end
     if not boundContainer or not boundContainer.Parent then
@@ -218,7 +356,6 @@ renderConn = RunService.RenderStepped:Connect(function(dt)
     end
     local char, root = getRoot()
     if not char or not root then return end
-
     if char ~= lastChar then
         lastChar = char
         wasPicking = false
@@ -226,9 +363,7 @@ renderConn = RunService.RenderStepped:Connect(function(dt)
         currentTarget = nil
     end
 
-    -- ===== 活动传送逻辑 =====
-    raceHoldPickup = false
-    if raceEnabled then
+    if raceEnabled and not raceActive then
         local party = getParty()
         local directLabel = getRaceSignTimeLabel()
         local remaining = nil
@@ -278,28 +413,22 @@ renderConn = RunService.RenderStepped:Connect(function(dt)
 
         if remaining ~= nil then
             raceCountdown = remaining
-            if remaining > 30 then
-                raceDone = false
-            end
-            if remaining <= RACE_LEAD_TIME then
-                raceHoldPickup = true
-                if not raceDone then
-                    local dest = RACE_POS or getPartyPos(party)
-                    if dest and validPos(dest) then
-                        teleportTo(dest, root)
-                        raceDone = true
-                    end
+            if remaining > 30 then raceDone = false end
+            if remaining <= RACE_LEAD_TIME and not raceDone and os.clock() >= raceCooldownUntil then
+                raceDone = true
+                if validPos(RACE_POS) then
+                    teleportTo(RACE_POS, root)
+                    task.spawn(runRace)
                 end
             end
         end
     end
 
-    -- ===== 姜饼拾取逻辑（活动临近时暂停）=====
     if boundContainer and boundContainer.Parent then
         local nearest, count = scanCookies(root)
         cookieCount = count
 
-        if autoEnabled and not raceHoldPickup then
+        if autoEnabled and not raceActive then
             if currentTarget and not isValidCookie(currentTarget) then
                 currentTarget = nil
             end
@@ -335,11 +464,13 @@ renderConn = RunService.RenderStepped:Connect(function(dt)
         end
         if raceStatus then
             if not raceEnabled then
-                raceStatus.Text = "活动: 已关闭"
+                raceStatus.Text = "自动比赛: 已关闭"
+            elseif raceActive then
+                raceStatus.Text = ("比赛中 第%d圈 %s"):format(raceLap, racePhase)
             elseif raceCountdown then
                 raceStatus.Text = ("活动剩余: %s"):format(formatRaceTime(raceCountdown))
             else
-                raceStatus.Text = "活动: 未找到"
+                raceStatus.Text = "自动比赛: 等待活动"
             end
         end
     end
@@ -388,13 +519,10 @@ local function createUI()
     panelCorner.CornerRadius = UDim.new(0, 18)
     panelCorner.Parent = panel
 
-    local panelGrad = makeGradient(
-        panel,
+    local panelGrad = makeGradient(panel,
         Color3.fromRGB(14, 14, 16),
         Color3.fromRGB(110, 110, 118),
-        Color3.fromRGB(245, 245, 250),
-        55
-    )
+        Color3.fromRGB(245, 245, 250), 55)
     table.insert(gradients, panelGrad)
 
     local panelStroke = Instance.new("UIStroke")
@@ -476,13 +604,10 @@ local function createUI()
     countCorner.CornerRadius = UDim.new(0, 12)
     countCorner.Parent = countBox
 
-    local countGrad = makeGradient(
-        countBox,
+    local countGrad = makeGradient(countBox,
         Color3.fromRGB(12, 12, 14),
         Color3.fromRGB(100, 100, 108),
-        Color3.fromRGB(235, 235, 240),
-        0
-    )
+        Color3.fromRGB(235, 235, 240), 0)
     table.insert(gradients, countGrad)
 
     countLabel = Instance.new("TextLabel")
@@ -496,67 +621,61 @@ local function createUI()
     countLabel.TextXAlignment = Enum.TextXAlignment.Left
     countLabel.Parent = countBox
 
-    local toggleBtn = Instance.new("TextButton")
-    toggleBtn.Size = UDim2.new(1, -28, 0, 36)
-    toggleBtn.Position = UDim2.fromOffset(14, 90)
-    toggleBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-    toggleBtn.Text = "持续传送: 开启"
-    toggleBtn.TextColor3 = Color3.fromRGB(12, 12, 15)
-    toggleBtn.TextSize = 14
-    toggleBtn.Font = Enum.Font.GothamBold
-    toggleBtn.AutoButtonColor = true
-    toggleBtn.BorderSizePixel = 0
-    toggleBtn.Parent = panel
+    local autoMatchBtn = Instance.new("TextButton")
+    autoMatchBtn.Size = UDim2.new(1, -28, 0, 36)
+    autoMatchBtn.Position = UDim2.fromOffset(14, 90)
+    autoMatchBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    autoMatchBtn.Text = "自动比赛: 关闭"
+    autoMatchBtn.TextColor3 = Color3.fromRGB(12, 12, 15)
+    autoMatchBtn.TextSize = 14
+    autoMatchBtn.Font = Enum.Font.GothamBold
+    autoMatchBtn.AutoButtonColor = true
+    autoMatchBtn.BorderSizePixel = 0
+    autoMatchBtn.Parent = panel
 
-    local toggleCorner = Instance.new("UICorner")
-    toggleCorner.CornerRadius = UDim.new(1, 0)
-    toggleCorner.Parent = toggleBtn
+    local autoMatchCorner = Instance.new("UICorner")
+    autoMatchCorner.CornerRadius = UDim.new(1, 0)
+    autoMatchCorner.Parent = autoMatchBtn
 
-    local toggleGrad = makeGradient(
-        toggleBtn,
+    local autoMatchGrad = makeGradient(autoMatchBtn,
         Color3.fromRGB(22, 22, 26),
         Color3.fromRGB(118, 118, 126),
-        Color3.fromRGB(248, 248, 252),
-        0
-    )
-    table.insert(gradients, toggleGrad)
+        Color3.fromRGB(248, 248, 252), 0)
+    table.insert(gradients, autoMatchGrad)
 
-    local toggleStroke = Instance.new("UIStroke")
-    toggleStroke.Color = Color3.fromRGB(255, 255, 255)
-    toggleStroke.Thickness = 1.2
-    toggleStroke.Transparency = 0.2
-    toggleStroke.Parent = toggleBtn
+    local autoMatchStroke = Instance.new("UIStroke")
+    autoMatchStroke.Color = Color3.fromRGB(255, 255, 255)
+    autoMatchStroke.Thickness = 1.2
+    autoMatchStroke.Transparency = 0.2
+    autoMatchStroke.Parent = autoMatchBtn
 
-    local raceBtn = Instance.new("TextButton")
-    raceBtn.Size = UDim2.new(1, -28, 0, 36)
-    raceBtn.Position = UDim2.fromOffset(14, 134)
-    raceBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-    raceBtn.Text = "活动传送: 开启"
-    raceBtn.TextColor3 = Color3.fromRGB(12, 12, 15)
-    raceBtn.TextSize = 14
-    raceBtn.Font = Enum.Font.GothamBold
-    raceBtn.AutoButtonColor = true
-    raceBtn.BorderSizePixel = 0
-    raceBtn.Parent = panel
+    local pickupBtn = Instance.new("TextButton")
+    pickupBtn.Size = UDim2.new(1, -28, 0, 36)
+    pickupBtn.Position = UDim2.fromOffset(14, 134)
+    pickupBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    pickupBtn.Text = "捡姜饼人: 关闭"
+    pickupBtn.TextColor3 = Color3.fromRGB(12, 12, 15)
+    pickupBtn.TextSize = 14
+    pickupBtn.Font = Enum.Font.GothamBold
+    pickupBtn.AutoButtonColor = true
+    pickupBtn.BorderSizePixel = 0
+    pickupBtn.Parent = panel
 
-    local raceCorner = Instance.new("UICorner")
-    raceCorner.CornerRadius = UDim.new(1, 0)
-    raceCorner.Parent = raceBtn
+    local pickupCorner = Instance.new("UICorner")
+    pickupCorner.CornerRadius = UDim.new(1, 0)
+    pickupCorner.Parent = pickupBtn
 
-    local raceGrad = makeGradient(
-        raceBtn,
+    local pickupGrad = makeGradient(pickupBtn,
         Color3.fromRGB(22, 22, 26),
         Color3.fromRGB(118, 118, 126),
-        Color3.fromRGB(248, 248, 252),
-        0
-    )
-    table.insert(gradients, raceGrad)
+        Color3.fromRGB(248, 248, 252), 0)
+    table.insert(gradients, pickupGrad)
 
-    local raceStroke = Instance.new("UIStroke")
-    raceStroke.Color = Color3.fromRGB(255, 255, 255)
-    raceStroke.Thickness = 1.2
-    raceStroke.Transparency = 0.2
-    raceStroke.Parent = raceBtn
+    local pickupStroke = Instance.new("UIStroke")
+    pickupStroke.Color = Color3.fromRGB(255, 255, 255)
+    pickupStroke.Thickness = 1.2
+    pickupStroke.Transparency = 0.2
+    pickupStroke.Parent = pickupBtn
 
     raceStatus = Instance.new("TextLabel")
     raceStatus.Size = UDim2.new(1, -28, 0, 30)
@@ -564,7 +683,7 @@ local function createUI()
     raceStatus.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
     raceStatus.BackgroundTransparency = 0.35
     raceStatus.BorderSizePixel = 0
-    raceStatus.Text = "活动: 未找到"
+    raceStatus.Text = "自动比赛: 已关闭"
     raceStatus.TextColor3 = Color3.fromRGB(255, 255, 255)
     raceStatus.TextSize = 12
     raceStatus.Font = Enum.Font.GothamMedium
@@ -591,13 +710,10 @@ local function createUI()
     tpCorner.CornerRadius = UDim.new(1, 0)
     tpCorner.Parent = teleportBtn
 
-    local tpGrad = makeGradient(
-        teleportBtn,
+    local tpGrad = makeGradient(teleportBtn,
         Color3.fromRGB(22, 22, 26),
         Color3.fromRGB(118, 118, 126),
-        Color3.fromRGB(248, 248, 252),
-        0
-    )
+        Color3.fromRGB(248, 248, 252), 0)
     table.insert(gradients, tpGrad)
 
     local tpStroke = Instance.new("UIStroke")
@@ -654,13 +770,10 @@ local function createUI()
     restoreCorner.CornerRadius = UDim.new(1, 0)
     restoreCorner.Parent = restoreBtn
 
-    local restoreGrad = makeGradient(
-        restoreBtn,
+    local restoreGrad = makeGradient(restoreBtn,
         Color3.fromRGB(16, 16, 18),
         Color3.fromRGB(125, 125, 132),
-        Color3.fromRGB(245, 245, 250),
-        45
-    )
+        Color3.fromRGB(245, 245, 250), 45)
     table.insert(gradients, restoreGrad)
 
     local restoreStroke = Instance.new("UIStroke")
@@ -690,8 +803,8 @@ local function createUI()
         {obj = minBtn, px = {1, -62}, py = {0, 12}, sx = {0, 26}, sy = {0, 26}},
         {obj = closeBtn, px = {1, -32}, py = {0, 12}, sx = {0, 26}, sy = {0, 26}},
         {obj = countBox, px = {0, 14}, py = {0, 48}, sx = {1, -28}, sy = {0, 34}},
-        {obj = toggleBtn, px = {0, 14}, py = {0, 90}, sx = {1, -28}, sy = {0, 36}},
-        {obj = raceBtn, px = {0, 14}, py = {0, 134}, sx = {1, -28}, sy = {0, 36}},
+        {obj = autoMatchBtn, px = {0, 14}, py = {0, 90}, sx = {1, -28}, sy = {0, 36}},
+        {obj = pickupBtn, px = {0, 14}, py = {0, 134}, sx = {1, -28}, sy = {0, 36}},
         {obj = raceStatus, px = {0, 14}, py = {0, 178}, sx = {1, -28}, sy = {0, 30}},
         {obj = teleportBtn, px = {0, 14}, py = {0, 214}, sx = {1, -28}, sy = {0, 36}},
         {obj = author, px = {0, 14}, py = {0, 260}, sx = {1, -28}, sy = {0, 28}},
@@ -708,8 +821,8 @@ local function createUI()
         end
         title.TextSize = math.clamp(15 * s, 11, 26)
         countLabel.TextSize = math.clamp(13 * s, 9, 22)
-        toggleBtn.TextSize = math.clamp(14 * s, 10, 22)
-        raceBtn.TextSize = math.clamp(14 * s, 10, 22)
+        autoMatchBtn.TextSize = math.clamp(14 * s, 10, 22)
+        pickupBtn.TextSize = math.clamp(14 * s, 10, 22)
         raceStatus.TextSize = math.clamp(12 * s, 9, 20)
         teleportBtn.TextSize = math.clamp(14 * s, 10, 22)
         author.TextSize = math.clamp(12 * s, 8, 20)
@@ -806,12 +919,22 @@ local function createUI()
         end
     end))
 
-    table.insert(uiConns, toggleBtn.Activated:Connect(function()
-        autoEnabled = not autoEnabled
-        if autoEnabled then
-            toggleBtn.Text = "持续传送: 开启"
+    table.insert(uiConns, autoMatchBtn.Activated:Connect(function()
+        raceEnabled = not raceEnabled
+        autoMatchBtn.Text = raceEnabled and "自动比赛: 开启" or "自动比赛: 关闭"
+        if not raceEnabled then
+            raceActive = false
+            racePhase = "idle"
+            raceRunId = raceRunId + 1
         else
-            toggleBtn.Text = "持续传送: 关闭"
+            raceDone = false
+        end
+    end))
+
+    table.insert(uiConns, pickupBtn.Activated:Connect(function()
+        autoEnabled = not autoEnabled
+        pickupBtn.Text = autoEnabled and "捡姜饼人: 开启" or "捡姜饼人: 关闭"
+        if not autoEnabled then
             currentTarget = nil
             if wasPicking then
                 wasPicking = false
@@ -822,11 +945,6 @@ local function createUI()
                 end
             end
         end
-    end))
-
-    table.insert(uiConns, raceBtn.Activated:Connect(function()
-        raceEnabled = not raceEnabled
-        raceBtn.Text = raceEnabled and "活动传送: 开启" or "活动传送: 关闭"
     end))
 
     table.insert(uiConns, teleportBtn.Activated:Connect(function()
