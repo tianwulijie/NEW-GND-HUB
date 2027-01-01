@@ -3,6 +3,7 @@ local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualUser = game:GetService("VirtualUser")
 
 local lp = Players.LocalPlayer
 
@@ -617,13 +618,27 @@ local function fishDoSingleM1()
     local character = lp.Character
     local comm = character and character:FindFirstChild("Communicate")
     if comm and comm:IsA("RemoteEvent") then
-        comm:FireServer({ Goal = "LeftClick" })
-        task.delay(0.08, function()
-            if comm.Parent then comm:FireServer({ Goal = "LeftClickRelease" }) end
+        pcall(function()
+            comm:FireServer({ Goal = "LeftClick" })
         end)
-    elseif type(mouse1click) == "function" then
-        pcall(mouse1click)
+        task.delay(0.08, function()
+            if comm.Parent then
+                pcall(function()
+                    comm:FireServer({ Goal = "LeftClickRelease" })
+                end)
+            end
+        end)
+        return
     end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton1(Vector2.new(0, 0))
+    end)
+    task.delay(0.08, function()
+        pcall(function()
+            VirtualUser:ClickButton1(Vector2.new(0, 0))
+        end)
+    end)
 end
 
 local function fishCheckM1Fix(now, character)
@@ -636,11 +651,10 @@ local function fishCheckM1Fix(now, character)
     end
     if FISH_ST.idleSince == 0 then FISH_ST.idleSince = now end
     if FISH_ST.castSeenAt == 0 then FISH_ST.castSeenAt = now end
-    local idleElapsed = now - FISH_ST.idleSince
     local castGap = now - FISH_ST.castSeenAt
     local cooldownOk = (now - FISH_ST.lastM1RecoveryAt) >= FISH_CFG.M1FixCooldown
     if not cooldownOk then return end
-    if castGap >= FISH_CFG.M1FixDelay or idleElapsed >= 4.5 then
+    if castGap >= FISH_CFG.M1FixDelay then
         FISH_ST.lastM1RecoveryAt = now
         FISH_ST.idleSince = now
         FISH_ST.castSeenAt = now
