@@ -1,0 +1,110 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local lp = Players.LocalPlayer
+
+local LiquidGlass = loadstring(game:HttpGet("https://raw.githubusercontent.com/fischgesichtert/LiquidGlass/main/dist/LiquidGlass.lua"))()
+
+local function readRaceButtonText()
+    local roots = {}
+    local ok, core = pcall(function() return game:GetService("CoreGui") end)
+    if ok and core then table.insert(roots, core) end
+    if lp.PlayerGui then table.insert(roots, lp.PlayerGui) end
+    for _, root in ipairs(roots) do
+        local ui = root:FindFirstChild("GingerbreadDropUI")
+        if ui then
+            local frame = ui:FindFirstChildWhichIsA("Frame", true)
+            if frame then
+                for _, c in ipairs(frame:GetChildren()) do
+                    if c:IsA("TextButton") and c.Text and (c.Text:find("Auto Race") or c.Text:find("Starting") or c.Text:find("Gingerbread (") or c.Text:find("Checkpoints") or c.Text:find("Lap 2") or c.Text:find("Cooldown") or c.Text:find("Server Hopping")) then
+                        return c.Text
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+return function(modules)
+    local Pickup = modules.pickups
+    local Fishing = modules.fishing
+    local Race = modules.race
+
+    local Window = LiquidGlass:CreateWindow({
+        Title = "姜饼拾取",
+        Subtitle = "v1.0",
+        Icon = "bolt",
+    })
+
+    local PickupTab = Window:AddTab({ Title = "拾取", Icon = "package" })
+    local FishTab = Window:AddTab({ Title = "钓鱼", Icon = "fish" })
+    local RaceTab = Window:AddTab({ Title = "比赛", Icon = "flag" })
+
+    local PickupSection = PickupTab:AddSection("功能")
+    PickupSection:AddToggle({
+        Title = "捡姜饼人",
+        Default = false,
+        Callback = function(on) if Pickup then Pickup.setEnabled(on) end end,
+    })
+    PickupSection:AddButton({
+        Title = "生成传送点",
+        Callback = function()
+            local char = lp.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            if Pickup and root then Pickup.setTeleportPos(root.Position) end
+        end,
+    })
+
+    local FishSection = FishTab:AddSection("功能")
+    FishSection:AddToggle({
+        Title = "自动钓鱼",
+        Default = false,
+        Callback = function(on)
+            if Fishing then
+                if on then Fishing.start() else Fishing.stop() end
+            end
+        end,
+    })
+    FishSection:AddToggle({ Title = "自动提钩", Default = true, Callback = function(v) if Fishing then Fishing.set("AutoHook", v) end end })
+    FishSection:AddToggle({ Title = "自动收线", Default = true, Callback = function(v) if Fishing then Fishing.set("AutoReel", v) end end })
+    FishSection:AddToggle({ Title = "自动补抛", Default = true, Callback = function(v) if Fishing then Fishing.set("AutoRecast", v) end end })
+    FishSection:AddToggle({ Title = "快模式", Default = true, Callback = function(v) if Fishing then Fishing.set("FastMode", v) end end })
+    FishSection:AddToggle({ Title = "反威胁", Default = true, Callback = function(v) if Fishing then Fishing.set("AntiThreat", v) end end })
+    FishSection:AddToggle({ Title = "防击退", Default = true, Callback = function(v) if Fishing then Fishing.set("AntiKnockback", v) end end })
+    FishSection:AddSlider({ Title = "提钩延迟", Min = 0, Max = 0.2, Default = 0.01, Callback = function(v) if Fishing then Fishing.set("HookDelay", v) end end })
+    FishSection:AddSlider({ Title = "补抛延迟", Min = 0.2, Max = 3, Default = 0.85, Callback = function(v) if Fishing then Fishing.set("RecastDelay", v) end end })
+    FishSection:AddSlider({ Title = "威胁半径", Min = 5, Max = 60, Default = 20, Callback = function(v) if Fishing then Fishing.set("ThreatRadius", v) end end })
+    FishSection:AddDropdown({
+        Title = "隐蔽模式",
+        Options = { "Underground", "Shore", "Off" },
+        Default = "Underground",
+        Callback = function(v) if Fishing then Fishing.set("StealthMode", v) end end,
+    })
+
+    local M1Section = FishTab:AddSection("M1 修正")
+    M1Section:AddToggle({
+        Title = "启用 M1 修正",
+        Default = true,
+        Callback = function(v) if Fishing then Fishing.set("M1FixDelay", v and 5 or math.huge) end end,
+    })
+    M1Section:AddSlider({
+        Title = "M1 冷却",
+        Min = 1, Max = 30, Default = 6,
+        Callback = function(v) if Fishing then Fishing.set("M1FixCooldown", v) end end,
+    })
+
+    local RaceSection = RaceTab:AddSection("功能")
+    RaceSection:AddToggle({
+        Title = "自动比赛",
+        Default = false,
+        Callback = function(on) if Race then Race.setEnabled(on) end end,
+    })
+    local RaceStatus = RaceSection:AddLabel("比赛状态: 已关闭")
+
+    RunService.RenderStepped:Connect(function()
+        if RaceStatus and RaceStatus.SetText then
+            local txt = readRaceButtonText()
+            RaceStatus:SetText(txt or "比赛状态: 已关闭")
+        end
+    end)
+end
