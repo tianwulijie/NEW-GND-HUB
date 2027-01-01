@@ -4,11 +4,12 @@ local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local VirtualUser = game:GetService("VirtualUser")
+local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local lp = Players.LocalPlayer
 local autoEnabled = false
 local raceEnabled = false
-local fishEnabled = false
 local raceHook = nil
 local raceRelease = nil
 local closed = false
@@ -19,8 +20,8 @@ local cookieCount = 0
 local countLabel = nil
 local renderConn = nil
 local uiConns = {}
-local BASE_W, BASE_H = 240, 300
-local curW, curH = 200, 340
+local BASE_W, BASE_H = 240, 340
+local curW, curH = 200, 360
 local RESTORE_W, RESTORE_H = 64, 38
 local SINK_DEPTH = 2.6
 
@@ -28,66 +29,83 @@ local customTeleportPos = nil
 local prePickupPos = nil
 local wasPicking = false
 local lastChar = nil
-
 local raceStatus = nil
+local fishBtn = nil
+local fishSavedPos = nil
+local fishWasTeleported = false
 
-local FISH_POS = Vector3.new(326.7489318847656, 439.2110595703125, 187.55393981933595)
-local FISH_CHECK_RADIUS = 0.2
-local FISH_SETTLE_DELAY = 0.05
-local BITE_SELF_RADIUS = 18
-local RETRY_TAP_INTERVAL = 0.2
-local MINIGAME_GRACE = 0.8
+local FishFolder = ReplicatedStorage:WaitForChild("Fishing")
+local FishAnimations = require(FishFolder:WaitForChild("Animations"))
+local FishCast = require(FishFolder:WaitForChild("Cast"))
+local FishClient = require(FishFolder:WaitForChild("Client"))
+local FishConfig = require(FishFolder:WaitForChild("Config"))
+local FishMinigame = require(FishFolder:WaitForChild("FishingMinigame"))
+local FishingRemote = FishFolder:WaitForChild("FishingRemote")
 
-local CAST_TIMEOUT = 15.0
-local HOOK_TIMEOUT = 8.0
-local BITE_MIN_WAIT = 0.02
-local DEADZONE_PRESS = 2
-local DEADZONE_RELEASE = 1
-local CTRL_INTERVAL = 0.016
-local HOLD_MIN_TIME = 0.015
-local HOLD_MAX_TIME = 0.8
-local PROMPT_PATH = {"Map", "Christmas", "ICE", "FishingSpot", "FishingPrompt"}
-local HOOK_DELAY = 0.05
+local FISH_CFG = {
+    Enabled = false,
+    AutoHook = true,
+    HookDelay = 0.01,
+    AutoReel = true,
+    Lookahead = 0.13,
+    Deadzone = 0.006,
+    AutoApproach = true,
+    MoveMode = "Smart",
+    WalkThreshold = 35,
+    AutoRecast = true,
+    RecastDelay = 0.85,
+    FastMode = true,
+    FastSeed = 3912,
+    StealthMode = "Underground",
+    AntiThreat = true,
+    ThreatRadius = 20,
+    AntiKnockback = true,
+    AutoOpenPresent = true,
+    Debug = false,
+}
 
-local fishState = "idle"
-local fishStateAt = 0
-local fishPromptCache = nil
-local fishMinigamePrevOpen = false
-local fishHoldActive = false
-local fishLastHoldChange = 0
-local fishLastHoldStart = 0
-local fishLastHoldStop = 0
-local fishCtrlAccum = 0
-local fishLastPromptScan = 0
-local fishCastPos = nil
-local fishHookSent = false
-local fishLastTapAt = 0
-local fishJustTeleported = 0
-local fishCastAt = 0
-local fishMinigameOwner = false
-local fishMinigameGraceUntil = 0
+local FISH_ST = {
+    conn = nil,
+    activeMinigame = nil,
+    nibbleHookedFor = nil,
+    nibbleAt = 0,
+    lastPromptFire = 0,
+    lastMoveAt = 0,
+    lastOpenPresentAt = 0,
+    idleSince = 0,
+    lastM1RecoveryAt = 0,
+    prevHook = nil,
+    prevFish = nil,
+    hookVel = 0,
+    fishVel = 0,
+    holdingPrompt = false,
+    stealthPlatform = nil,
+    anchorSpot = nil,
+    shoreSpots = nil,
+    undergroundSpots = nil,
+    origConfig = nil,
+    origCast = nil,
+    origStumble = nil,
+    origPlay = nil,
+    origNamecall = nil,
+    installed = false,
+}
 
-local function startAntiAfk()
-    if getgenv then
-        if getgenv().KaneAntiAfk then pcall(function() getgenv().KaneAntiAfk:Disconnect() end) end
-        if getgenv().KaneAntiAfkLoop then pcall(function() task.cancel(getgenv().KaneAntiAfkLoop) end) end
-        getgenv().KaneAntiAfk = lp.Idled:Connect(function()
-            pcall(function()
-                VirtualUser:CaptureController()
-                VirtualUser:ClickButton2(Vector2.new())
-            end)
-        end)
-        getgenv().KaneAntiAfkLoop = task.spawn(function()
-            while task.wait(240) do
-                pcall(function()
-                    VirtualUser:CaptureController()
-                    VirtualUser:ClickButton2(Vector2.new())
-                end)
-            end
-        end)
-    end
+local function fishLog(...)
+    if FISH_CFG.Debug then print("[TSB-AutoFish]", ...) end
 end
-startAntiAfk()
+
+local function fishSetPressed(v)
+    if FishMinigame.Pressed ~= v then FishMinigame.Pressed = v end
+end
+
+local function fishResetTracker()
+    FISH_ST.prevHook = nil
+    FISH_ST.prevFish = nil
+    FISH_ST.hookVel = 0
+    FISH_ST.fishVel = 0
+    fishSetPressed(false)
+end
 
 local function getRoot()
     local char = lp.Character
@@ -119,21 +137,717 @@ local function getCharPos()
     return nil
 end
 
+local function teleportTo(pos, root)
+    if not root or not pos or not validPos(pos) then return end
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    root.CFrame = CFrame.new(pos)
+end
+
+local function fishInstall()
+    if FISH_ST.installed then return end
+    FISH_ST.installed = true
+
+    FISH_ST.origConfig = {
+        AutoCast = FishConfig.AutoCast,
+        CastDelay = FishConfig.CastDelay,
+        ReelLock = FishConfig.Minigame and FishConfig.Minigame.ReelLock or 0.75,
+        ArcHeight = FishConfig.ArcHeight,
+    }
+    if FISH_CFG.FastMode then
+        FishConfig.AutoCast = 0.05
+        FishConfig.CastDelay = 0.05
+        if FishConfig.Minigame then FishConfig.Minigame.ReelLock = 0.05 end
+    end
+
+    local origCast = FishCast.cast
+    FISH_ST.origCast = origCast
+    FishCast.cast = function(key, target, seed, ...)
+        if FISH_CFG.Enabled and FISH_CFG.FastMode and key == lp then
+            seed = FISH_CFG.FastSeed
+        end
+        local res = origCast(key, target, seed, ...)
+        if FISH_CFG.Enabled and key == lp and FISH_CFG.StealthMode == "Underground" then
+            local st = FishCast.state(lp)
+            if st and typeof(st.target) == "Vector3" then
+                local dropStart = st.target + Vector3.new(0, 2, 0)
+                st.from = dropStart
+                st.pos = dropStart
+                st.arc = 0
+            end
+        end
+        return res
+    end
+
+    local origStumble = FishAnimations.stumble
+    FISH_ST.origStumble = origStumble
+    FishAnimations.stumble = function(...)
+        if FISH_CFG.Enabled and FISH_CFG.StealthMode ~= "Off" then return end
+        return origStumble(...)
+    end
+
+    if type(hookmetamethod) == "function" then
+        local oldNc
+        oldNc = hookmetamethod(game, "__namecall", function(self, ...)
+            local method = getnamecallmethod and getnamecallmethod() or ""
+            if FISH_CFG.Enabled and FISH_CFG.FastMode and self == FishingRemote and method == "FireServer" then
+                local args = { ... }
+                if args[1] == "cast" and type(args[3]) == "number" then
+                    args[3] = FISH_CFG.FastSeed
+                    return oldNc(self, table.unpack(args))
+                end
+            end
+            return oldNc(self, ...)
+        end)
+        FISH_ST.origNamecall = oldNc
+    end
+
+    local origPlay = FishMinigame.Play
+    FISH_ST.origPlay = origPlay
+    FishMinigame.Play = function(self, ...)
+        FISH_ST.activeMinigame = self
+        fishResetTracker()
+        local ok, res = pcall(origPlay, self, ...)
+        if FISH_ST.activeMinigame == self then
+            FISH_ST.activeMinigame = nil
+            fishResetTracker()
+        end
+        if not ok then error(res) end
+        return res
+    end
+end
+
+local function fishFindFallbackMinigameGui()
+    for _, gui in ipairs(lp.PlayerGui:GetChildren()) do
+        if gui.Name == "FishingMinigame" and (gui:IsA("ScreenGui") or (gui:IsA("SurfaceGui") and gui.AlwaysOnTop)) then
+            if gui.Enabled then
+                local root = gui:FindFirstChild("Root")
+                local bar = root and root:FindFirstChild("Bar")
+                local track = bar and bar:FindFirstChild("Track")
+                local hook = track and track:FindFirstChild("Hook")
+                local fish = track and track:FindFirstChild("Fish")
+                if hook and hook:IsA("GuiObject") and fish and fish:IsA("GuiObject") then
+                    return hook, fish
+                end
+            end
+        end
+    end
+    return nil, nil
+end
+
+local function fishStepReel(dt)
+    local hookObj, fishObj
+    if FISH_ST.activeMinigame then
+        local mg = FISH_ST.activeMinigame
+        if not mg.Gui or not mg.Gui.Enabled then return end
+        hookObj = mg.Hook
+        fishObj = mg.Fish
+    else
+        hookObj, fishObj = fishFindFallbackMinigameGui()
+    end
+    if not hookObj or not fishObj then return end
+
+    local hookSize = hookObj.Size.Y.Scale
+    local hookBottom = 1 - hookObj.Position.Y.Scale
+    local hookCenter = hookBottom + hookSize * 0.5
+    local fishCenter = 1 - fishObj.Position.Y.Scale
+
+    local safeDt = math.max(dt, 1 / 240)
+    if FISH_ST.prevHook ~= nil and FISH_ST.prevFish ~= nil then
+        local rawHookVel = (hookCenter - FISH_ST.prevHook) / safeDt
+        local rawFishVel = (fishCenter - FISH_ST.prevFish) / safeDt
+        local alpha = 1 - math.exp(-18 * safeDt)
+        FISH_ST.hookVel += (rawHookVel - FISH_ST.hookVel) * alpha
+        FISH_ST.fishVel += (rawFishVel - FISH_ST.fishVel) * alpha
+    end
+    FISH_ST.prevHook = hookCenter
+    FISH_ST.prevFish = fishCenter
+
+    local predictedFish = math.clamp(fishCenter + FISH_ST.fishVel * FISH_CFG.Lookahead, 0.04, 0.96)
+    local predictedHook = hookCenter + FISH_ST.hookVel * FISH_CFG.Lookahead
+    local err = predictedFish - predictedHook
+
+    if hookBottom <= 0.005 and fishCenter > hookCenter then
+        fishSetPressed(true)
+    elseif (hookBottom + hookSize) >= 0.995 and fishCenter < hookCenter then
+        fishSetPressed(false)
+    elseif err > FISH_CFG.Deadzone then
+        fishSetPressed(true)
+    elseif err < -FISH_CFG.Deadzone then
+        fishSetPressed(false)
+    end
+end
+
+local function fishPromptPart()
+    local prompt = CollectionService:GetTagged(FishConfig.PromptTag or "FishingPrompt")[1]
+    if prompt and prompt.Parent and prompt.Parent:IsA("BasePart") then
+        return prompt.Parent, prompt
+    end
+    local node = Workspace
+    for _, name in ipairs({"Map", "Christmas", "ICE", "FishingSpot", "FishingPrompt"}) do
+        node = node and node:FindFirstChild(name)
+    end
+    if node and node:IsA("ProximityPrompt") and node.Parent and node.Parent:IsA("BasePart") then
+        return node.Parent, node
+    end
+    return nil, nil
+end
+
+local function fishAimAtPrompt(hrp, part)
+    if not hrp or not part then return end
+    local look = Vector3.new(part.Position.X, hrp.Position.Y, part.Position.Z)
+    if (look - hrp.Position).Magnitude > 0.05 then
+        hrp.CFrame = CFrame.lookAt(hrp.Position, look)
+    end
+end
+
+local function fishCollectShoreSpots()
+    if FISH_ST.shoreSpots and #FISH_ST.shoreSpots > 0 then return FISH_ST.shoreSpots end
+    local spots = {}
+    local map = Workspace:FindFirstChild("Map")
+    local waterPart = CollectionService:GetTagged(FishConfig.WaterTag or "FishingWater")[1]
+    if not map or not waterPart or not waterPart:IsA("BasePart") then return spots end
+
+    local promptPart = fishPromptPart()
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Include
+    rp.FilterDescendantsInstances = { map }
+    rp.RespectCanCollide = true
+
+    if promptPart then
+        for i = 0, 11 do
+            local angle = (i / 12) * math.tau
+            local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+            local probe = promptPart.Position + dir * 2.5 + Vector3.new(0, 4, 0)
+            local hit = Workspace:Raycast(probe, Vector3.new(0, -20, 0), rp)
+            if hit and not hit.Instance:HasTag(FishConfig.WaterTag or "FishingWater") then
+                local standPos = hit.Position + Vector3.new(0, 3, 0)
+                local near = FishConfig.waterNear(standPos)
+                if near and not FishConfig.inLake(standPos) then
+                    table.insert(spots, { pos = standPos, water = near })
+                end
+            end
+        end
+    end
+    if #spots > 0 then
+        FISH_ST.shoreSpots = spots
+        return spots
+    end
+
+    local halfX, halfZ = waterPart.Size.X / 2, waterPart.Size.Z / 2
+    for i = 0, 23 do
+        local angle = (i / 24) * math.tau
+        local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+        local edgeOffset = Vector3.new(dir.X * (halfX + 5), 10, dir.Z * (halfZ + 5))
+        local probe = (waterPart.CFrame * CFrame.new(edgeOffset)).Position
+        local hit = Workspace:Raycast(probe, Vector3.new(0, -30, 0), rp)
+        if hit and not hit.Instance:HasTag(FishConfig.WaterTag or "FishingWater") then
+            local standPos = hit.Position + Vector3.new(0, 3, 0)
+            local near = FishConfig.waterNear(standPos)
+            if near and not FishConfig.inLake(standPos) then
+                table.insert(spots, { pos = standPos, water = near })
+            end
+        end
+    end
+    FISH_ST.shoreSpots = spots
+    return spots
+end
+
+local function fishCollectUndergroundSpots()
+    if FISH_ST.undergroundSpots and #FISH_ST.undergroundSpots > 0 then return FISH_ST.undergroundSpots end
+    local spots = {}
+    local map = Workspace:FindFirstChild("Map")
+    local waterPart = CollectionService:GetTagged(FishConfig.WaterTag or "FishingWater")[1]
+    if not map or not waterPart or not waterPart:IsA("BasePart") then return spots end
+
+    local promptPart = fishPromptPart()
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Include
+    rp.FilterDescendantsInstances = { map }
+    rp.RespectCanCollide = true
+
+    local op = OverlapParams.new()
+    op.FilterType = Enum.RaycastFilterType.Include
+    op.FilterDescendantsInstances = { map }
+
+    local waterTopY = waterPart.Position.Y + waterPart.Size.Y * 0.5
+    local standY = waterTopY - 3.6
+
+    if promptPart then
+        local base = Vector3.new(promptPart.Position.X, standY, promptPart.Position.Z)
+        for i = 0, 7 do
+            local angle = (i / 8) * math.tau
+            local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+            local standPos = base + dir * 2
+            local hit = Workspace:Raycast(Vector3.new(standPos.X, waterTopY + 25, standPos.Z), Vector3.new(0, -35, 0), rp)
+            if hit and not hit.Instance:HasTag(FishConfig.WaterTag or "FishingWater") and hit.Instance.Transparency < 0.2 and hit.Position.Y > standPos.Y + 3.5 then
+                local overlap = Workspace:GetPartBoundsInBox(CFrame.new(standPos), Vector3.new(2, 4.5, 2), op)
+                if #overlap == 0 then
+                    local near = FishConfig.waterNear(standPos)
+                    if near and not FishConfig.inLake(standPos) then
+                        table.insert(spots, { pos = standPos, water = near })
+                    end
+                end
+            end
+        end
+    end
+    if #spots > 0 then
+        FISH_ST.undergroundSpots = spots
+        return spots
+    end
+
+    local halfX, halfZ = waterPart.Size.X * 0.5, waterPart.Size.Z * 0.5
+    for i = 0, 35 do
+        local angle = (i / 36) * math.tau
+        local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+        for _, extra in ipairs({ 3, 5, 8 }) do
+            local edgeOffset = Vector3.new(dir.X * (halfX + extra), 0, dir.Z * (halfZ + extra))
+            local worldEdge = (waterPart.CFrame * CFrame.new(edgeOffset)).Position
+            local standPos = Vector3.new(worldEdge.X, standY, worldEdge.Z)
+            local hit = Workspace:Raycast(Vector3.new(standPos.X, waterTopY + 25, standPos.Z), Vector3.new(0, -35, 0), rp)
+            if hit and not hit.Instance:HasTag(FishConfig.WaterTag or "FishingWater") and hit.Instance.Transparency < 0.2 and hit.Position.Y > standPos.Y + 3.5 then
+                local overlap = Workspace:GetPartBoundsInBox(CFrame.new(standPos), Vector3.new(2, 4.5, 2), op)
+                if #overlap == 0 then
+                    local near = FishConfig.waterNear(standPos)
+                    if near and not FishConfig.inLake(standPos) then
+                        local dirToWater = (Vector3.new(near.X, standPos.Y, near.Z) - standPos) * Vector3.new(1, 0, 1)
+                        if dirToWater.Magnitude > 0.01 then
+                            local unit = dirToWater.Unit
+                            local hasWaterTarget = false
+                            for _, d in ipairs({ 12, 18, 24, 30 }) do
+                                local aimHit = Workspace:Raycast((standPos + unit * d) + Vector3.new(0, 6, 0), Vector3.new(0, -40, 0), rp)
+                                if aimHit and aimHit.Instance:HasTag(FishConfig.WaterTag or "FishingWater") then
+                                    hasWaterTarget = true
+                                    break
+                                end
+                            end
+                            if hasWaterTarget then
+                                table.insert(spots, { pos = standPos, water = near })
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    FISH_ST.undergroundSpots = spots
+    return spots
+end
+
+local function fishEnsureStealthPlatform(standPos)
+    if not FISH_ST.stealthPlatform or not FISH_ST.stealthPlatform.Parent then
+        local p = Instance.new("Part")
+        p.Name = "TSBStealthPlatform"
+        p.Anchored = true
+        p.CanCollide = true
+        p.Transparency = 1
+        p.Size = Vector3.new(16, 4, 16)
+        p.Parent = Workspace
+        FISH_ST.stealthPlatform = p
+    end
+    FISH_ST.stealthPlatform.CFrame = CFrame.new(standPos.X, standPos.Y - 5.0, standPos.Z)
+end
+
+local function fishNearestThreatDist(pos)
+    local minD = math.huge
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= lp and plr.Character then
+            local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+            if hrp and hrp:IsA("BasePart") then
+                local d = ((hrp.Position - pos) * Vector3.new(1, 0, 1)).Magnitude
+                if d < minD then minD = d end
+            end
+        end
+    end
+    return minD
+end
+
+local function fishPickSafestSpot(spots, fallbackPos)
+    local bestSpot, bestScore = nil, -math.huge
+    for _, spot in ipairs(spots) do
+        local threat = fishNearestThreatDist(spot.pos)
+        local score = if threat == math.huge then -(spot.pos - fallbackPos).Magnitude else threat
+        if score > bestScore then
+            bestScore = score
+            bestSpot = spot
+        end
+    end
+    return bestSpot
+end
+
+local function fishHasOpaqueRoof(pos)
+    local map = Workspace:FindFirstChild("Map")
+    if not map then return true end
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Include
+    rp.FilterDescendantsInstances = { map }
+    rp.RespectCanCollide = true
+    local hit = Workspace:Raycast(Vector3.new(pos.X, pos.Y + 25, pos.Z), Vector3.new(0, -25, 0), rp)
+    return hit ~= nil
+        and not hit.Instance:HasTag(FishConfig.WaterTag or "FishingWater")
+        and hit.Instance.Transparency < 0.2
+        and hit.Position.Y > pos.Y + 3.5
+end
+
+local function fishStepAutoApproach()
+    local stealthActive = FISH_CFG.StealthMode == "Underground" or FISH_CFG.StealthMode == "Shore"
+    if not FISH_CFG.AutoApproach and not stealthActive then return false end
+    local character = lp.Character
+    local hrp = character and character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hrp:IsA("BasePart") or not humanoid or humanoid.Health <= 0 then return true end
+    if character:FindFirstChild("HoldingPresent") or character:FindFirstChild("Ragdoll") then return true end
+
+    local promptPart = fishPromptPart()
+    local near = FishConfig.waterNear(hrp.Position)
+    local inLake = FishConfig.inLake(hrp.Position)
+    local threatNearby = FISH_CFG.AntiThreat and fishNearestThreatDist(hrp.Position) < FISH_CFG.ThreatRadius
+
+    if promptPart and (promptPart.Position - hrp.Position).Magnitude < 4.5 and near and not inLake and not threatNearby then
+        fishAimAtPrompt(hrp, promptPart)
+        return false
+    end
+
+    if FISH_CFG.StealthMode == "Underground" then
+        local waterPart = CollectionService:GetTagged(FishConfig.WaterTag or "FishingWater")[1]
+        local waterTopY = if waterPart and waterPart:IsA("BasePart") then (waterPart.Position.Y + waterPart.Size.Y * 0.5) else 435.5
+        local fixedY = waterTopY - 3.6
+        local anchored = FISH_ST.anchorSpot ~= nil
+            and ((hrp.Position - FISH_ST.anchorSpot.pos) * Vector3.new(1, 0, 1)).Magnitude <= 1.5
+        if anchored and near and not inLake and fishHasOpaqueRoof(hrp.Position) and math.abs(hrp.Position.Y - fixedY) <= 1.5 and not threatNearby then
+            fishEnsureStealthPlatform(Vector3.new(hrp.Position.X, fixedY, hrp.Position.Z))
+            if promptPart then fishAimAtPrompt(hrp, promptPart) end
+            return false
+        end
+    elseif near and not inLake and not threatNearby then
+        if promptPart then fishAimAtPrompt(hrp, promptPart) end
+        return false
+    end
+
+    local now = os.clock()
+    if now - FISH_ST.lastMoveAt < 0.8 then return true end
+    FISH_ST.lastMoveAt = now
+
+    local spots = if FISH_CFG.StealthMode == "Underground" then fishCollectUndergroundSpots() else fishCollectShoreSpots()
+    local bestSpot = nil
+    if promptPart then
+        local bestD = math.huge
+        for _, spot in ipairs(spots) do
+            local d = ((Vector3.new(spot.pos.X, 0, spot.pos.Z) - Vector3.new(promptPart.Position.X, 0, promptPart.Position.Z))).Magnitude
+            if d < bestD then bestD = d bestSpot = spot end
+        end
+    end
+    if not bestSpot then
+        bestSpot = if (stealthActive or threatNearby) then fishPickSafestSpot(spots, hrp.Position) else nil
+    end
+    if not bestSpot then
+        local bestDist = math.huge
+        for _, spot in ipairs(spots) do
+            local d = (spot.pos - hrp.Position).Magnitude
+            if d < bestDist then bestDist = d bestSpot = spot end
+        end
+    end
+    if not bestSpot then return true end
+
+    local dist = (bestSpot.pos - hrp.Position).Magnitude
+    local useWalk = FISH_CFG.StealthMode ~= "Underground"
+        and (FISH_CFG.MoveMode == "Walk" or (FISH_CFG.MoveMode == "Smart" and dist <= FISH_CFG.WalkThreshold))
+
+    if useWalk then
+        humanoid:MoveTo(bestSpot.pos)
+    else
+        if FISH_CFG.StealthMode == "Underground" then
+            FISH_ST.anchorSpot = bestSpot
+            fishEnsureStealthPlatform(bestSpot.pos)
+        end
+        local lookTarget = if promptPart
+            then Vector3.new(promptPart.Position.X, bestSpot.pos.Y, promptPart.Position.Z)
+            else Vector3.new(bestSpot.water.X, bestSpot.pos.Y, bestSpot.water.Z)
+        hrp.CFrame = CFrame.lookAt(bestSpot.pos, lookTarget)
+        hrp.AssemblyLinearVelocity = Vector3.zero
+    end
+    return true
+end
+
+local function fishStepAutoRecast()
+    if not FISH_CFG.AutoRecast or FISH_ST.holdingPrompt then return end
+    if FishCast.state(lp) ~= nil then return end
+    local now = os.clock()
+    if now - FISH_ST.lastPromptFire < FISH_CFG.RecastDelay then return end
+    local prompt = CollectionService:GetTagged(FishConfig.PromptTag or "FishingPrompt")[1]
+    if not (prompt and prompt:IsA("ProximityPrompt") and prompt.Enabled) then
+        local _, p = fishPromptPart()
+        prompt = p
+    end
+    if prompt and prompt:IsA("ProximityPrompt") and prompt.Enabled then
+        FISH_ST.lastPromptFire = now
+        if type(fireproximityprompt) == "function" then
+            pcall(fireproximityprompt, prompt)
+        end
+        task.delay(0.75, function()
+            if not FISH_CFG.Enabled or not FISH_CFG.AutoRecast then return end
+            if FishCast.state(lp) ~= nil then return end
+            if prompt.Parent and prompt.Enabled and not FISH_ST.holdingPrompt then
+                FISH_ST.holdingPrompt = true
+                pcall(function()
+                    prompt:InputHoldBegin()
+                    task.wait((prompt.HoldDuration or 0.375) + 0.05)
+                    prompt:InputHoldEnd()
+                end)
+                FISH_ST.holdingPrompt = false
+            end
+        end)
+    end
+end
+
+local function fishStepAutoOpenPresent()
+    if not FISH_CFG.AutoOpenPresent then return end
+    local character = lp.Character
+    if not character then return end
+    if not character:FindFirstChild("HoldingPresent") and not character:FindFirstChild("ShopPresent") then return end
+    local now = os.clock()
+    if now - FISH_ST.lastOpenPresentAt < 0.8 then return end
+    local christmasShop = ReplicatedStorage:FindFirstChild("ChristmasShop")
+    local fx = christmasShop and christmasShop:FindFirstChild("Fx")
+    if fx and fx:IsA("RemoteEvent") then
+        FISH_ST.lastOpenPresentAt = now
+        fx:FireServer("Open")
+    end
+end
+
+local function fishStepAntiSkill()
+    local character = lp.Character
+    local hrp = character and character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hrp:IsA("BasePart") or not humanoid or humanoid.Health <= 0 then return false end
+
+    if FISH_CFG.AntiKnockback and FISH_CFG.StealthMode == "Underground" then
+        for _, child in ipairs(hrp:GetChildren()) do
+            if child:IsA("BodyMover") or child:IsA("LinearVelocity") or child:IsA("VectorForce") or child:IsA("AlignPosition") then
+                child:Destroy()
+            end
+        end
+        if hrp.AssemblyLinearVelocity.Magnitude > 2 then hrp.AssemblyLinearVelocity = Vector3.zero end
+        if hrp.AssemblyAngularVelocity.Magnitude > 1 then hrp.AssemblyAngularVelocity = Vector3.zero end
+    end
+
+    if FISH_CFG.AntiThreat and FISH_CFG.StealthMode == "Underground" and FISH_ST.anchorSpot then
+        local distToThreat = fishNearestThreatDist(FISH_ST.anchorSpot.pos)
+        if distToThreat < FISH_CFG.ThreatRadius then
+            if FishCast.state(lp) ~= nil then pcall(FishClient.cancel) end
+            local spots = fishCollectUndergroundSpots()
+            local safeSpot, bestDist = nil, -math.huge
+            for _, spot in ipairs(spots) do
+                local d = fishNearestThreatDist(spot.pos)
+                if d >= FISH_CFG.ThreatRadius and d > bestDist then
+                    bestDist = d
+                    safeSpot = spot
+                end
+            end
+            if safeSpot then
+                FISH_ST.anchorSpot = safeSpot
+                fishEnsureStealthPlatform(safeSpot.pos)
+                local promptPart = fishPromptPart()
+                local lookTarget = if promptPart
+                    then Vector3.new(promptPart.Position.X, safeSpot.pos.Y, promptPart.Position.Z)
+                    else Vector3.new(safeSpot.water.X, safeSpot.pos.Y, safeSpot.water.Z)
+                hrp.CFrame = CFrame.lookAt(safeSpot.pos, lookTarget)
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                return false
+            else
+                local evadePos = FISH_ST.anchorSpot.pos + Vector3.new(0, -120, 0)
+                fishEnsureStealthPlatform(evadePos)
+                hrp.CFrame = CFrame.new(evadePos) * hrp.CFrame.Rotation
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                return true
+            end
+        end
+    end
+
+    if FISH_CFG.AntiKnockback and FISH_CFG.StealthMode == "Underground" and FISH_ST.anchorSpot then
+        if (hrp.Position - FISH_ST.anchorSpot.pos).Magnitude > 0.35 then
+            fishEnsureStealthPlatform(FISH_ST.anchorSpot.pos)
+            hrp.CFrame = CFrame.new(FISH_ST.anchorSpot.pos) * hrp.CFrame.Rotation
+            hrp.AssemblyLinearVelocity = Vector3.zero
+        end
+    end
+    return false
+end
+
+local function fishDoSingleM1()
+    local character = lp.Character
+    local comm = character and character:FindFirstChild("Communicate")
+    if comm and comm:IsA("RemoteEvent") then
+        comm:FireServer({ Goal = "LeftClick" })
+        task.delay(0.08, function()
+            if comm.Parent then comm:FireServer({ Goal = "LeftClickRelease" }) end
+        end)
+    elseif type(mouse1click) == "function" then
+        pcall(mouse1click)
+    end
+end
+
+local function fishTick(dt)
+    if not FISH_CFG.Enabled then
+        fishResetTracker()
+        return
+    end
+    fishStepAutoOpenPresent()
+    if fishStepAntiSkill() then
+        FISH_ST.idleSince = 0
+        return
+    end
+
+    local castState = FishCast.state(lp)
+    if not castState then
+        FISH_ST.nibbleHookedFor = nil
+        if FISH_ST.prevHook ~= nil then fishResetTracker() end
+        local character = lp.Character
+        local holdingPresent = character and (character:FindFirstChild("HoldingPresent") or character:FindFirstChild("ShopPresent"))
+        if holdingPresent then
+            FISH_ST.idleSince = 0
+        else
+            local now = os.clock()
+            if FISH_ST.idleSince == 0 then
+                FISH_ST.idleSince = now
+            elseif now - FISH_ST.idleSince >= 4.5 and now - FISH_ST.lastM1RecoveryAt >= 6 then
+                FISH_ST.lastM1RecoveryAt = now
+                FISH_ST.idleSince = now
+                fishDoSingleM1()
+            end
+        end
+        if not fishStepAutoApproach() then
+            fishStepAutoRecast()
+        end
+        return
+    end
+
+    FISH_ST.idleSince = 0
+    local phase = castState.phase
+
+    if phase == "nibble" then
+        if FISH_ST.nibbleHookedFor ~= castState then
+            FISH_ST.nibbleHookedFor = castState
+            FISH_ST.nibbleAt = os.clock()
+        elseif FISH_CFG.AutoHook and (os.clock() - FISH_ST.nibbleAt) >= FISH_CFG.HookDelay then
+            if castState.phase == "nibble" then
+                FishClient.click(true)
+                task.defer(FishClient.click, false)
+            end
+        end
+    elseif phase == "bite" then
+        FISH_ST.nibbleHookedFor = nil
+        if FISH_CFG.AutoReel then fishStepReel(dt) end
+    else
+        FISH_ST.nibbleHookedFor = nil
+        if FISH_ST.prevHook ~= nil then fishResetTracker() end
+    end
+end
+
+local function fishStart()
+    if FISH_CFG.Enabled then return end
+    if not fishWasTeleported then
+        local _, r = getRoot()
+        if r and validPos(r.Position) then
+            fishSavedPos = r.Position
+        end
+        fishWasTeleported = true
+    end
+    fishInstall()
+    FISH_CFG.Enabled = true
+    FISH_ST.lastMoveAt = 0
+    FISH_ST.idleSince = 0
+    FISH_ST.anchorSpot = nil
+    fishStepAutoApproach()
+    FISH_ST.conn = RunService.RenderStepped:Connect(function(dt)
+        if closed then return end
+        fishTick(dt)
+    end)
+    if fishBtn then fishBtn.Text = "自动钓鱼: 开启" end
+end
+
+local function fishStop()
+    if not FISH_CFG.Enabled then return end
+    FISH_CFG.Enabled = false
+    fishResetTracker()
+    if FISH_ST.conn then FISH_ST.conn:Disconnect() FISH_ST.conn = nil end
+    if fishWasTeleported and fishSavedPos then
+        local _, r = getRoot()
+        if r then teleportTo(fishSavedPos, r) end
+        fishSavedPos = nil
+        fishWasTeleported = false
+    end
+    if fishBtn then fishBtn.Text = "自动钓鱼: 关闭" end
+end
+
+local function startAntiAfk()
+    if getgenv then
+        if getgenv().KaneAntiAfk then pcall(function() getgenv().KaneAntiAfk:Disconnect() end) end
+        if getgenv().KaneAntiAfkLoop then pcall(function() task.cancel(getgenv().KaneAntiAfkLoop) end) end
+        getgenv().KaneAntiAfk = lp.Idled:Connect(function()
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end)
+        getgenv().KaneAntiAfkLoop = task.spawn(function()
+            while task.wait(240) do
+                pcall(function()
+                    VirtualUser:CaptureController()
+                    VirtualUser:ClickButton2(Vector2.new())
+                end)
+            end
+        end)
+    end
+end
+startAntiAfk()
+
 local function isValidCookie(c)
-    return c and c.Parent and c:IsA("BasePart") and c.Name:match("^Cookie%d+$") ~= nil and c.Transparency < 0.9 and validPos(c.Position)
+    return c and c.Parent and c:IsA("BasePart") and c.Name:match("^Cookie") ~= nil and c.Transparency < 0.9 and validPos(c.Position)
+end
+
+local function resolveContainer()
+    local thrown = Workspace:FindFirstChild("Thrown")
+    if not thrown then return nil end
+    local gv = thrown:FindFirstChild("GingerbreadVisuals")
+    if gv then return gv end
+    for _, d in ipairs(thrown:GetChildren()) do
+        if d.Name:lower():find("gingerbread") then return d end
+    end
+    return thrown
 end
 
 local function scanCookies(root)
-    if not boundContainer or not boundContainer.Parent then return nil, 0 end
+    local container = boundContainer
+    if not container or not container.Parent then
+        container = resolveContainer()
+        boundContainer = container
+    end
+    if not container then return nil, 0 end
     local myPos = root and root.Position or Vector3.zero
     local best, bestDist = nil, math.huge
     local count = 0
-    for _, c in ipairs(boundContainer:GetChildren()) do
-        if c and c:IsA("BasePart") and c.Name:match("^Cookie%d+$") and c.Transparency < 0.9 and validPos(c.Position) then
+    for _, c in ipairs(container:GetChildren()) do
+        if isValidCookie(c) then
             count = count + 1
             if root then
                 local d = (c.Position - myPos).Magnitude
                 if d < bestDist then best, bestDist = c, d end
+            end
+        end
+    end
+    if count == 0 then
+        local thrown = Workspace:FindFirstChild("Thrown")
+        if thrown then
+            for _, c in ipairs(thrown:GetDescendants()) do
+                if isValidCookie(c) then
+                    count = count + 1
+                    if root then
+                        local d = (c.Position - myPos).Magnitude
+                        if d < bestDist then best, bestDist = c, d end
+                    end
+                end
             end
         end
     end
@@ -144,7 +858,7 @@ local function stopAndDestroy(gui)
     closed = true
     autoEnabled = false
     raceEnabled = false
-    fishEnabled = false
+    fishStop()
     if raceRelease then pcall(raceRelease) raceRelease = nil end
     if renderConn then renderConn:Disconnect() renderConn = nil end
     for _, conn in ipairs(uiConns) do pcall(function() conn:Disconnect() end) end
@@ -156,312 +870,15 @@ local function sinkUnderGround(targetPos, char)
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = {char}
-    local hit = Workspace:Raycast(targetPos + Vector3.new(0, 8, 0), Vector3.new(0, -60, 0), params)
+    local hit = Workspace:Raycast(targetPos + Vector3.new(0, 20, 0), Vector3.new(0, -80, 0), params)
     local groundY = hit and hit.Position.Y or targetPos.Y
     return Vector3.new(targetPos.X, groundY - SINK_DEPTH, targetPos.Z)
-end
-
-local function teleportTo(pos, root)
-    if not root or not pos or not validPos(pos) then return end
-    root.AssemblyLinearVelocity = Vector3.zero
-    root.AssemblyAngularVelocity = Vector3.zero
-    root.CFrame = CFrame.new(pos)
-end
-
-local function fishMouseTap()
-    local cam = Workspace.CurrentCamera
-    if not cam then return end
-    local vp = cam.ViewportSize
-    local x, y = math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
-    if type(mousemoveabs) == "function" then pcall(mousemoveabs, x, y) end
-    if type(mouse1click) == "function" then pcall(mouse1click) end
-    fishLastTapAt = os.clock()
-end
-
-local function fishMouseDown()
-    local cam = Workspace.CurrentCamera
-    if not cam then return end
-    local vp = cam.ViewportSize
-    local x, y = math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
-    if type(mousemoveabs) == "function" then pcall(mousemoveabs, x, y) end
-    if type(mouse1press) == "function" then pcall(mouse1press) end
-end
-
-local function fishMouseUp()
-    if type(mouse1release) == "function" then pcall(mouse1release) end
-end
-
-local function fishGetPrompt()
-    local node = Workspace
-    for _, name in ipairs(PROMPT_PATH) do
-        node = node and node:FindFirstChild(name)
-    end
-    if node and node:IsA("ProximityPrompt") and node.Enabled then
-        return node
-    end
-    if os.clock() - fishLastPromptScan < 0.1 then return nil end
-    fishLastPromptScan = os.clock()
-    local best, bestDist = nil, math.huge
-    local myPos = getCharPos()
-    for _, d in ipairs(Workspace:GetDescendants()) do
-        if d:IsA("ProximityPrompt") and d.Enabled then
-            local at = tostring(d.ActionText or ""):lower()
-            local ot = tostring(d.ObjectText or ""):lower()
-            local nm = tostring(d.Name or ""):lower()
-            if at:find("fish") or ot:find("lake") or nm:find("fish") then
-                if myPos and d.Parent and d.Parent:IsA("BasePart") then
-                    local dist = (d.Parent.Position - myPos).Magnitude
-                    if dist < bestDist then best, bestDist = d, dist end
-                elseif not best then
-                    best = d
-                end
-            end
-        end
-    end
-    return best
-end
-
-local function fishCast(prompt)
-    if not prompt or not prompt.Parent or not prompt.Enabled then return false end
-    task.spawn(function()
-        local ok = false
-        if type(fireproximityprompt) == "function" then
-            ok = pcall(fireproximityprompt, prompt)
-        end
-        if not ok then
-            pcall(function()
-                if prompt and prompt.Parent and prompt.Enabled then
-                    prompt:InputHoldBegin()
-                    local hd = prompt.HoldDuration or 0
-                    if hd > 0 then task.wait(hd) end
-                    prompt:InputHoldEnd()
-                end
-            end)
-        end
-    end)
-    return true
-end
-
-local function fishHasBite()
-    if os.clock() - fishStateAt < BITE_MIN_WAIT then return false end
-    local myPos = getCharPos()
-    if not myPos then return false end
-    local thrown = Workspace:FindFirstChild("Thrown")
-    local fx = thrown and thrown:FindFirstChild("FishingFX")
-    local mark = fx and fx:FindFirstChild("ExclamationMark")
-    if not mark then return false end
-
-    for _, d in ipairs(mark:GetDescendants()) do
-        if d:IsA("BasePart") and d.Transparency < 0.95 then
-            local p = d.Position
-            local myDist = (p - myPos).Magnitude
-            if myDist <= BITE_SELF_RADIUS then
-                local ownerIsMe = true
-                for _, plr in ipairs(Players:GetPlayers()) do
-                    if plr ~= lp then
-                        local c = plr.Character
-                        local r = c and c:FindFirstChild("HumanoidRootPart")
-                        if r then
-                            local od = (p - r.Position).Magnitude
-                            if od < myDist - 1 then
-                                ownerIsMe = false
-                                break
-                            end
-                        end
-                    end
-                end
-                if ownerIsMe then return true end
-            end
-        end
-    end
-    return false
-end
-
-local function fishGetMinigameRoot()
-    local pg = lp:FindFirstChild("PlayerGui")
-    if not pg then return nil end
-    local gui = pg:FindFirstChild("FishingMinigame")
-    if not gui then return nil end
-    if gui:IsA("ScreenGui") and not gui.Enabled then return nil end
-    local root = gui:FindFirstChild("Root")
-    if not root then return nil end
-    if root:IsA("GuiObject") and not root.Visible then return nil end
-    return root
-end
-
-local function fishGetMinigame()
-    local root = fishGetMinigameRoot()
-    if not root then return nil end
-    local track = root:FindFirstChild("Track", true)
-    if not track then
-        local bar = root:FindFirstChild("Bar")
-        track = bar and bar:FindFirstChild("Track")
-    end
-    if not track then return nil end
-    local hook = track:FindFirstChild("Hook")
-    local fish = track:FindFirstChild("Fish")
-    if not hook or not fish then return nil end
-    return root, track, hook, fish
-end
-
-local function fishSetHold(down)
-    if down == fishHoldActive then return end
-    if os.clock() - fishLastHoldChange < 0.01 then return end
-    fishLastHoldChange = os.clock()
-    fishHoldActive = down
-    if down then fishMouseDown() else fishMouseUp() end
-end
-
-local function fishControlMinigame(hook, fish)
-    if not hook or not fish then
-        if fishHoldActive then fishSetHold(false) end
-        return
-    end
-    local hY = hook.AbsolutePosition.Y + hook.AbsoluteSize.Y * 0.5
-    local fY = fish.AbsolutePosition.Y + fish.AbsoluteSize.Y * 0.5
-    local diff = hY - fY
-    local now = os.clock()
-
-    if not fishHoldActive then
-        if diff > DEADZONE_PRESS then
-            if now - fishLastHoldStop >= HOLD_MIN_TIME then
-                fishSetHold(true)
-                fishLastHoldStart = now
-            end
-        end
-    else
-        local heldFor = now - fishLastHoldStart
-        local wantUp = diff <= DEADZONE_RELEASE
-        local forcedUp = heldFor >= HOLD_MAX_TIME
-        if (wantUp and heldFor >= HOLD_MIN_TIME) or forcedUp then
-            fishSetHold(false)
-            fishLastHoldStop = now
-        end
-    end
-end
-
-local function fishReset()
-    fishState = "idle"
-    fishStateAt = os.clock()
-    fishHookSent = false
-    fishPromptCache = nil
-    fishCastPos = nil
-    fishLastTapAt = 0
-    fishCastAt = 0
-    fishMinigamePrevOpen = false
-    fishMinigameOwner = false
-    fishMinigameGraceUntil = 0
-end
-
-local function fishStep(dt, char, root)
-    local now = os.clock()
-
-    if now - fishJustTeleported < FISH_SETTLE_DELAY then
-        return
-    end
-
-    if validPos(FISH_POS) then
-        local dist = (root.Position - FISH_POS).Magnitude
-        if dist > FISH_CHECK_RADIUS then
-            teleportTo(FISH_POS, root)
-            fishJustTeleported = now
-            fishState = "idle"
-            fishStateAt = now
-            fishCastPos = nil
-            fishHookSent = false
-            fishMinigamePrevOpen = false
-            fishCastAt = 0
-            fishMinigameOwner = false
-            fishMinigameGraceUntil = 0
-            if fishHoldActive then fishSetHold(false) end
-            return
-        end
-    end
-
-    local mgRoot, track, hook, fish = fishGetMinigame()
-    if mgRoot and track and hook and fish then
-        local canTakeover = false
-        if fishState == "minigame" and fishMinigameOwner then
-            canTakeover = true
-        elseif fishState == "hooked" and fishHookSent and now <= fishMinigameGraceUntil then
-            canTakeover = true
-        end
-        if canTakeover then
-            if not fishMinigamePrevOpen then
-                fishMinigamePrevOpen = true
-                fishState = "minigame"
-                fishStateAt = now
-                fishHoldActive = false
-                fishLastHoldStart = 0
-                fishLastHoldStop = 0
-                fishMinigameOwner = true
-            end
-            fishCtrlAccum = fishCtrlAccum + dt
-            if fishCtrlAccum >= CTRL_INTERVAL then
-                fishCtrlAccum = 0
-                fishControlMinigame(hook, fish)
-            end
-            return
-        end
-    end
-
-    if fishMinigamePrevOpen then
-        fishSetHold(false)
-        fishMinigamePrevOpen = false
-        fishState = "idle"
-        fishStateAt = now
-        fishHookSent = false
-        fishMinigameOwner = false
-        fishMinigameGraceUntil = 0
-        return
-    end
-
-    if fishState == "idle" then
-        local prompt = fishGetPrompt()
-        if prompt then
-            fishCastPos = getCharPos()
-            fishCastAt = now
-            if fishCast(prompt) then
-                fishState = "casted"
-                fishStateAt = now
-                fishHookSent = false
-                fishLastTapAt = 0
-            end
-        end
-    elseif fishState == "casted" then
-        if fishHasBite() then
-            fishState = "hooked"
-            fishStateAt = now
-        elseif now - fishStateAt > CAST_TIMEOUT then
-            fishState = "idle"
-            fishStateAt = now
-        end
-    elseif fishState == "hooked" then
-        if now - fishStateAt >= HOOK_DELAY then
-            if not fishHookSent then
-                fishHookSent = true
-                fishMouseTap()
-                fishMinigameGraceUntil = now + MINIGAME_GRACE
-            elseif now - fishLastTapAt >= RETRY_TAP_INTERVAL and now - fishStateAt < HOOK_TIMEOUT - 0.5 then
-                fishMouseTap()
-                fishMinigameGraceUntil = now + MINIGAME_GRACE
-            end
-        end
-        if now - fishStateAt > HOOK_TIMEOUT then
-            fishState = "idle"
-            fishStateAt = now
-            fishHookSent = false
-            fishMinigameOwner = false
-            fishMinigameGraceUntil = 0
-        end
-    end
 end
 
 renderConn = RunService.RenderStepped:Connect(function(dt)
     if closed then return end
     if not boundContainer or not boundContainer.Parent then
-        local thrown = Workspace:FindFirstChild("Thrown")
-        boundContainer = thrown and thrown:FindFirstChild("GingerbreadVisuals")
+        boundContainer = resolveContainer()
     end
     local char, root = getRoot()
     if not char or not root then return end
@@ -472,38 +889,32 @@ renderConn = RunService.RenderStepped:Connect(function(dt)
         currentTarget = nil
     end
 
-    if fishEnabled then
-        fishStep(dt, char, root)
-    end
+    local nearest, count = scanCookies(root)
+    cookieCount = count
 
-    if boundContainer and boundContainer.Parent then
-        local nearest, count = scanCookies(root)
-        cookieCount = count
+    if autoEnabled then
+        if currentTarget and not isValidCookie(currentTarget) then
+            currentTarget = nil
+        end
+        if not currentTarget then currentTarget = nearest end
 
-        if autoEnabled and not raceEnabled then
-            if currentTarget and not isValidCookie(currentTarget) then
-                currentTarget = nil
+        if currentTarget then
+            if not wasPicking then
+                prePickupPos = root.Position
+                wasPicking = true
             end
-            if not currentTarget then currentTarget = nearest end
-
-            if currentTarget then
-                if not wasPicking then
-                    prePickupPos = root.Position
-                    wasPicking = true
-                end
-                local p = currentTarget.Position
-                if validPos(p) then
-                    local dest = sinkUnderGround(p, char)
-                    root.AssemblyLinearVelocity = Vector3.zero
-                    root.AssemblyAngularVelocity = Vector3.zero
-                    root.CFrame = CFrame.new(dest)
-                end
-            else
-                if wasPicking and count == 0 then
-                    wasPicking = false
-                    local backTo = customTeleportPos or prePickupPos
-                    teleportTo(backTo, root)
-                end
+            local p = currentTarget.Position
+            if validPos(p) then
+                local dest = sinkUnderGround(p, char)
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+                root.CFrame = CFrame.new(dest)
+            end
+        else
+            if wasPicking and count == 0 then
+                wasPicking = false
+                local backTo = customTeleportPos or prePickupPos
+                teleportTo(backTo, root)
             end
         end
     end
@@ -736,23 +1147,24 @@ local function createUI()
     pickupStroke.Transparency = 0.2
     pickupStroke.Parent = pickupBtn
 
-    local fishBtn = Instance.new("TextButton")
-    fishBtn.Size = UDim2.new(1, -28, 0, 36)
-    fishBtn.Position = UDim2.fromOffset(14, 178)
-    fishBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-    fishBtn.Text = "自动钓鱼: 关闭"
-    fishBtn.TextColor3 = Color3.fromRGB(12, 12, 15)
-    fishBtn.TextSize = 14
-    fishBtn.Font = Enum.Font.GothamBold
-    fishBtn.AutoButtonColor = true
-    fishBtn.BorderSizePixel = 0
-    fishBtn.Parent = panel
+    local fishBtnUI = Instance.new("TextButton")
+    fishBtnUI.Size = UDim2.new(1, -28, 0, 36)
+    fishBtnUI.Position = UDim2.fromOffset(14, 178)
+    fishBtnUI.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    fishBtnUI.Text = "自动钓鱼: 关闭"
+    fishBtnUI.TextColor3 = Color3.fromRGB(12, 12, 15)
+    fishBtnUI.TextSize = 14
+    fishBtnUI.Font = Enum.Font.GothamBold
+    fishBtnUI.AutoButtonColor = true
+    fishBtnUI.BorderSizePixel = 0
+    fishBtnUI.Parent = panel
+    fishBtn = fishBtnUI
 
     local fishCorner = Instance.new("UICorner")
     fishCorner.CornerRadius = UDim.new(1, 0)
-    fishCorner.Parent = fishBtn
+    fishCorner.Parent = fishBtnUI
 
-    local fishGrad = makeGradient(fishBtn,
+    local fishGrad = makeGradient(fishBtnUI,
         Color3.fromRGB(22, 22, 26),
         Color3.fromRGB(118, 118, 126),
         Color3.fromRGB(248, 248, 252), 0)
@@ -762,7 +1174,7 @@ local function createUI()
     fishStroke.Color = Color3.fromRGB(255, 255, 255)
     fishStroke.Thickness = 1.2
     fishStroke.Transparency = 0.2
-    fishStroke.Parent = fishBtn
+    fishStroke.Parent = fishBtnUI
 
     raceStatus = Instance.new("TextLabel")
     raceStatus.Size = UDim2.new(1, -28, 0, 30)
@@ -892,7 +1304,7 @@ local function createUI()
         {obj = countBox, px = {0, 14}, py = {0, 48}, sx = {1, -28}, sy = {0, 34}},
         {obj = autoMatchBtn, px = {0, 14}, py = {0, 90}, sx = {1, -28}, sy = {0, 36}},
         {obj = pickupBtn, px = {0, 14}, py = {0, 134}, sx = {1, -28}, sy = {0, 36}},
-        {obj = fishBtn, px = {0, 14}, py = {0, 178}, sx = {1, -28}, sy = {0, 36}},
+        {obj = fishBtnUI, px = {0, 14}, py = {0, 178}, sx = {1, -28}, sy = {0, 36}},
         {obj = raceStatus, px = {0, 14}, py = {0, 222}, sx = {1, -28}, sy = {0, 30}},
         {obj = teleportBtn, px = {0, 14}, py = {0, 258}, sx = {1, -28}, sy = {0, 36}},
         {obj = author, px = {0, 14}, py = {0, 304}, sx = {1, -28}, sy = {0, 28}},
@@ -911,7 +1323,7 @@ local function createUI()
         countLabel.TextSize = math.clamp(13 * s, 9, 22)
         autoMatchBtn.TextSize = math.clamp(14 * s, 10, 22)
         pickupBtn.TextSize = math.clamp(14 * s, 10, 22)
-        fishBtn.TextSize = math.clamp(14 * s, 10, 22)
+        fishBtnUI.TextSize = math.clamp(14 * s, 10, 22)
         raceStatus.TextSize = math.clamp(12 * s, 9, 20)
         teleportBtn.TextSize = math.clamp(14 * s, 10, 22)
         author.TextSize = math.clamp(12 * s, 8, 20)
@@ -1032,15 +1444,11 @@ local function createUI()
         end
     end))
 
-    table.insert(uiConns, fishBtn.Activated:Connect(function()
-        fishEnabled = not fishEnabled
-        fishBtn.Text = fishEnabled and "自动钓鱼: 开启" or "自动钓鱼: 关闭"
-        if fishEnabled then
-            fishReset()
-            fishJustTeleported = 0
+    table.insert(uiConns, fishBtnUI.Activated:Connect(function()
+        if FISH_CFG.Enabled then
+            fishStop()
         else
-            fishSetHold(false)
-            fishState = "idle"
+            fishStart()
         end
     end))
 
