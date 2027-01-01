@@ -37,12 +37,33 @@ return function(modules)
             if Pickup then Pickup.setEnabled(on) end
         end),
     })
+
+    local TPStatus = PickupSection:AddLabel("传送点: 无")
+
     PickupSection:AddButton({
-        Title = "生成传送点",
+        Title = "设置传送点（当前坐标）",
         Callback = safeToggle(function()
             local char = lp.Character
             local root = char and char:FindFirstChild("HumanoidRootPart")
-            if Pickup and root then Pickup.setTeleportPos(root.Position) end
+            if Pickup and root then
+                Pickup.setTeleportPos(root.Position)
+                local p = root.Position
+                if TPStatus and TPStatus.SetText then
+                    TPStatus:SetText(string.format("传送点: (%.0f, %.0f, %.0f)", p.X, p.Y, p.Z))
+                end
+            end
+        end),
+    })
+
+    PickupSection:AddButton({
+        Title = "删除传送点",
+        Callback = safeToggle(function()
+            if Pickup and Pickup.clearTeleportPos then
+                Pickup.clearTeleportPos()
+                if TPStatus and TPStatus.SetText then
+                    TPStatus:SetText("传送点: 无")
+                end
+            end
         end),
     })
 
