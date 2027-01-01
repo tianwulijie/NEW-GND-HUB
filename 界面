@@ -106,3 +106,4 @@ return function(modules)
             RaceStatus:SetText("比赛状态: " .. Race.getStatus())
         end
     end)
+end
