@@ -2,10 +2,10 @@ local base = "https://raw.githubusercontent.com/tianwulijie/NEW-GND-HUB/main/"
 local modules = {}
 
 local files = {
-    { key = "antiafk", file = "%E9%98%B2%E6%8C%82%E6%9C%BA.lua" },
-    { key = "pickups", file = "%E6%8B%BE%E5%8F%96.lua" },
-    { key = "fishing", file = "%E9%92%93%E9%B1%BC.lua" },
-    { key = "race", file = "%E6%AF%94%E8%B5%9B.lua" },
+    { key = "antiafk", file = "%E9%98%B2%E6%8C%82%E6%9C%BA" },
+    { key = "pickups", file = "%E6%8B%BE%E5%8F%96" },
+    { key = "fishing", file = "%E9%92%93%E9%B1%BC" },
+    { key = "race", file = "%E6%AF%94%E8%B5%9B" },
 }
 
 for _, f in ipairs(files) do
@@ -15,7 +15,7 @@ for _, f in ipairs(files) do
     if ok and fn then modules[f.key] = fn else warn("加载失败: " .. f.file) end
 end
 
-local ui = loadstring(game:HttpGet(base .. "%E7%95%8C%E9%9D%A2.lua"))()
+local ui = loadstring(game:HttpGet(base .. "%E7%95%8C%E9%9D%A2"))()
 ui(modules)
 
 print("已启动")
