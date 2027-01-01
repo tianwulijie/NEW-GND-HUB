@@ -38,31 +38,26 @@ return function(modules)
         end),
     })
 
-    local TPStatus = PickupSection:AddLabel("传送点: 无")
-
-    PickupSection:AddButton({
-        Title = "设置传送点（当前坐标）",
+    local tpSet = false
+    local tpBtn = PickupSection:AddButton({
+        Title = "生成传送点",
         Callback = safeToggle(function()
-            local char = lp.Character
-            local root = char and char:FindFirstChild("HumanoidRootPart")
-            if Pickup and root then
-                Pickup.setTeleportPos(root.Position)
-                local p = root.Position
-                if TPStatus and TPStatus.SetText then
-                    TPStatus:SetText(string.format("传送点: (%.0f, %.0f, %.0f)", p.X, p.Y, p.Z))
+            if not tpSet then
+                local char = lp.Character
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                if Pickup and root then
+                    Pickup.setTeleportPos(root.Position)
+                    tpSet = true
+                    if tpBtn and tpBtn.SetTitle then tpBtn:SetTitle("清除传送点")
+                    elseif tpBtn and tpBtn.Title then tpBtn.Title = "清除传送点" end
+                    Window:Notify({ Title = "传送点", Content = "已生成" })
                 end
-            end
-        end),
-    })
-
-    PickupSection:AddButton({
-        Title = "删除传送点",
-        Callback = safeToggle(function()
-            if Pickup and Pickup.clearTeleportPos then
-                Pickup.clearTeleportPos()
-                if TPStatus and TPStatus.SetText then
-                    TPStatus:SetText("传送点: 无")
-                end
+            else
+                if Pickup and Pickup.clearTeleportPos then Pickup.clearTeleportPos() end
+                tpSet = false
+                if tpBtn and tpBtn.SetTitle then tpBtn:SetTitle("生成传送点")
+                elseif tpBtn and tpBtn.Title then tpBtn.Title = "生成传送点" end
+                Window:Notify({ Title = "传送点", Content = "已清除" })
             end
         end),
     })
@@ -113,13 +108,6 @@ return function(modules)
             if Race then Race.setEnabled(on) end
         end),
     })
-    local RaceStatus = RaceSection:AddLabel("比赛状态: 已关闭")
-
-    RunService.RenderStepped:Connect(function()
-        if RaceStatus and RaceStatus.SetText and Race and Race.getStatus then
-            RaceStatus:SetText("比赛状态: " .. Race.getStatus())
-        end
-    end)
 
     task.defer(function()
         local gui = game:GetService("CoreGui"):FindFirstChild("LiquidGlass")
