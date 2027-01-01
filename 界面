@@ -96,11 +96,11 @@ return function(modules)
     M1Section:AddToggle({
         Title = "启用 M1 修正",
         Default = true,
-        Callback = safeToggle(function(v) if Fishing then Fishing.set("M1FixDelay", v and 5 or math.huge) end end),
+        Callback = safeToggle(function(v) if Fishing then Fishing.set("M1FixDelay", v and 2 or math.huge) end end),
     })
     M1Section:AddSlider({
         Title = "M1 冷却",
-        Min = 1, Max = 30, Default = 6,
+        Min = 1, Max = 10, Default = 1,
         Callback = safeToggle(function(v) if Fishing then Fishing.set("M1FixCooldown", v) end end),
     })
 
