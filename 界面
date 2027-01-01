@@ -39,8 +39,8 @@ return function(modules)
     })
 
     local tpSet = false
-    local tpBtn = PickupSection:AddButton({
-        Title = "生成传送点",
+    PickupSection:AddButton({
+        Title = "传送点",
         Callback = safeToggle(function()
             if not tpSet then
                 local char = lp.Character
@@ -48,15 +48,11 @@ return function(modules)
                 if Pickup and root then
                     Pickup.setTeleportPos(root.Position)
                     tpSet = true
-                    if tpBtn and tpBtn.SetTitle then tpBtn:SetTitle("清除传送点")
-                    elseif tpBtn and tpBtn.Title then tpBtn.Title = "清除传送点" end
                     Window:Notify({ Title = "传送点", Content = "已生成" })
                 end
             else
                 if Pickup and Pickup.clearTeleportPos then Pickup.clearTeleportPos() end
                 tpSet = false
-                if tpBtn and tpBtn.SetTitle then tpBtn:SetTitle("生成传送点")
-                elseif tpBtn and tpBtn.Title then tpBtn.Title = "生成传送点" end
                 Window:Notify({ Title = "传送点", Content = "已清除" })
             end
         end),
