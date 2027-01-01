@@ -102,9 +102,7 @@ return function(modules)
     local RaceStatus = RaceSection:AddLabel("比赛状态: 已关闭")
 
     RunService.RenderStepped:Connect(function()
-        if RaceStatus and RaceStatus.SetText then
-            local txt = readRaceButtonText()
-            RaceStatus:SetText(txt or "比赛状态: 已关闭")
+        if RaceStatus and RaceStatus.SetText and Race then
+            RaceStatus:SetText("比赛状态: " .. Race.getStatus())
         end
     end)
-end
