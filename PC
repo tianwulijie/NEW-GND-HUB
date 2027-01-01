@@ -21,27 +21,12 @@ local FishMinigame = require(FishFolder:WaitForChild("FishingMinigame"))
 local FishingRemote = FishFolder:WaitForChild("FishingRemote")
 
 local FISH_CFG = {
-    Enabled = false,
-    AutoHook = true,
-    HookDelay = 0.01,
-    AutoReel = true,
-    Lookahead = 0.13,
-    Deadzone = 0.006,
-    AutoApproach = true,
-    MoveMode = "Smart",
-    WalkThreshold = 35,
-    AutoRecast = true,
-    RecastDelay = 0.85,
-    FastMode = true,
-    FastSeed = 3912,
-    StealthMode = "Underground",
-    AntiThreat = true,
-    ThreatRadius = 20,
-    AntiKnockback = true,
-    AutoOpenPresent = true,
-    Debug = false,
-    M1FixDelay = 5,
-    M1FixCooldown = 6,
+    Enabled = false, AutoHook = true, HookDelay = 0.01, AutoReel = true,
+    Lookahead = 0.13, Deadzone = 0.006, AutoApproach = true, MoveMode = "Smart",
+    WalkThreshold = 35, AutoRecast = true, RecastDelay = 0.85, FastMode = true,
+    FastSeed = 3912, StealthMode = "Underground", AntiThreat = true,
+    ThreatRadius = 20, AntiKnockback = true, AutoOpenPresent = true,
+    Debug = false, M1FixDelay = 5, M1FixCooldown = 6,
 }
 
 local FISH_ST = {
@@ -115,7 +100,7 @@ local function fishInstall()
         local res = origCast(key, target, seed, ...)
         if FISH_CFG.Enabled and key == lp and FISH_CFG.StealthMode == "Underground" then
             local st = FishCast.state(lp)
-            if st and typeof(st.target) == "Vector3" then
+            if type(st) == "table" and st.target ~= nil and typeof(st.target) == "Vector3" then
                 local dropStart = st.target + Vector3.new(0, 2, 0)
                 st.from = dropStart
                 st.pos = dropStart
@@ -179,41 +164,51 @@ local function fishFindFallbackMinigameGui()
 end
 
 local function fishStepReel(dt)
-    local hookObj, fishObj
-    if FISH_ST.activeMinigame then
-        local mg = FISH_ST.activeMinigame
-        if not mg.Gui or not mg.Gui.Enabled then return end
-        hookObj = mg.Hook
-        fishObj = mg.Fish
-    else
-        hookObj, fishObj = fishFindFallbackMinigameGui()
-    end
-    if not hookObj or not fishObj then return end
-    local hookSize = hookObj.Size.Y.Scale
-    local hookBottom = 1 - hookObj.Position.Y.Scale
-    local hookCenter = hookBottom + hookSize * 0.5
-    local fishCenter = 1 - fishObj.Position.Y.Scale
-    local safeDt = math.max(dt, 1 / 240)
-    if FISH_ST.prevHook ~= nil and FISH_ST.prevFish ~= nil then
-        local rawHookVel = (hookCenter - FISH_ST.prevHook) / safeDt
-        local rawFishVel = (fishCenter - FISH_ST.prevFish) / safeDt
-        local alpha = 1 - math.exp(-18 * safeDt)
-        FISH_ST.hookVel += (rawHookVel - FISH_ST.hookVel) * alpha
-        FISH_ST.fishVel += (rawFishVel - FISH_ST.fishVel) * alpha
-    end
-    FISH_ST.prevHook = hookCenter
-    FISH_ST.prevFish = fishCenter
-    local predictedFish = math.clamp(fishCenter + FISH_ST.fishVel * FISH_CFG.Lookahead, 0.04, 0.96)
-    local predictedHook = hookCenter + FISH_ST.hookVel * FISH_CFG.Lookahead
-    local err = predictedFish - predictedHook
-    if hookBottom <= 0.005 and fishCenter > hookCenter then
-        fishSetPressed(true)
-    elseif (hookBottom + hookSize) >= 0.995 and fishCenter < hookCenter then
-        fishSetPressed(false)
-    elseif err > FISH_CFG.Deadzone then
-        fishSetPressed(true)
-    elseif err < -FISH_CFG.Deadzone then
-        fishSetPressed(false)
+    local ok, err = pcall(function()
+        local hookObj, fishObj
+        if FISH_ST.activeMinigame then
+            local mg = FISH_ST.activeMinigame
+            if not mg.Gui or not mg.Gui.Enabled then return end
+            hookObj = mg.Hook
+            fishObj = mg.Fish
+        else
+            hookObj, fishObj = fishFindFallbackMinigameGui()
+        end
+        if not hookObj or not fishObj then return end
+        if not hookObj:IsA("GuiObject") or not fishObj:IsA("GuiObject") then return end
+
+        local hookSize = hookObj.Size.Y.Scale
+        local hookBottom = 1 - hookObj.Position.Y.Scale
+        local hookCenter = hookBottom + hookSize * 0.5
+        local fishCenter = 1 - fishObj.Position.Y.Scale
+        local safeDt = math.max(dt, 1 / 240)
+
+        if FISH_ST.prevHook ~= nil and FISH_ST.prevFish ~= nil then
+            local rawHookVel = (hookCenter - FISH_ST.prevHook) / safeDt
+            local rawFishVel = (fishCenter - FISH_ST.prevFish) / safeDt
+            local alpha = 1 - math.exp(-18 * safeDt)
+            FISH_ST.hookVel += (rawHookVel - FISH_ST.hookVel) * alpha
+            FISH_ST.fishVel += (rawFishVel - FISH_ST.fishVel) * alpha
+        end
+        FISH_ST.prevHook = hookCenter
+        FISH_ST.prevFish = fishCenter
+
+        local predictedFish = math.clamp(fishCenter + FISH_ST.fishVel * FISH_CFG.Lookahead, 0.04, 0.96)
+        local predictedHook = hookCenter + FISH_ST.hookVel * FISH_CFG.Lookahead
+        local err = predictedFish - predictedHook
+
+        if hookBottom <= 0.005 and fishCenter > hookCenter then
+            fishSetPressed(true)
+        elseif (hookBottom + hookSize) >= 0.995 and fishCenter < hookCenter then
+            fishSetPressed(false)
+        elseif err > FISH_CFG.Deadzone then
+            fishSetPressed(true)
+        elseif err < -FISH_CFG.Deadzone then
+            fishSetPressed(false)
+        end
+    end)
+    if not ok then
+        warn("[AutoFish] fishStepReel: " .. tostring(err))
     end
 end
 
@@ -734,7 +729,7 @@ end
 
 local Window = LiquidGlass:CreateWindow({
     Title = "自动钓鱼测试版",
-    Subtitle = "v1.0",
+    Subtitle = "PC",
     Icon = "fish",
 })
 
@@ -776,4 +771,4 @@ M1Section:AddSlider({
     Callback = function(v) FISH_CFG.M1FixCooldown = v end,
 })
 
-print("自动钓鱼测试版已启动")
+print("PC 自动钓鱼测试版已启动")
