@@ -97,15 +97,21 @@ local function fishInstall()
     FISH_ST.origCast = origCast
     FishCast.cast = function(key, target, seed, ...)
         if FISH_CFG.Enabled and FISH_CFG.FastMode and key == lp then seed = FISH_CFG.FastSeed end
-        local res = origCast(key, target, seed, ...)
+        local ok, res = pcall(origCast, key, target, seed, ...)
+        if not ok then
+            warn("[AutoFish] FishCast.cast: " .. tostring(res))
+            return nil
+        end
         if FISH_CFG.Enabled and key == lp and FISH_CFG.StealthMode == "Underground" then
-            local st = FishCast.state(lp)
-            if type(st) == "table" and st.target ~= nil and typeof(st.target) == "Vector3" then
-                local dropStart = st.target + Vector3.new(0, 2, 0)
-                st.from = dropStart
-                st.pos = dropStart
-                st.arc = 0
-            end
+            pcall(function()
+                local st = FishCast.state(lp)
+                if type(st) == "table" and st.target ~= nil and typeof(st.target) == "Vector3" then
+                    local dropStart = st.target + Vector3.new(0, 2, 0)
+                    st.from = dropStart
+                    st.pos = dropStart
+                    st.arc = 0
+                end
+            end)
         end
         return res
     end
@@ -140,7 +146,10 @@ local function fishInstall()
             FISH_ST.activeMinigame = nil
             fishResetTracker()
         end
-        if not ok then error(res) end
+        if not ok then
+            warn("[AutoFish] FishMinigame.Play: " .. tostring(res))
+            return nil
+        end
         return res
     end
 end
@@ -674,8 +683,13 @@ local function fishTick(dt)
             FISH_ST.nibbleAt = os.clock()
         elseif FISH_CFG.AutoHook and (os.clock() - FISH_ST.nibbleAt) >= FISH_CFG.HookDelay then
             if castState.phase == "nibble" then
-                FishClient.click(true)
-                task.defer(FishClient.click, false)
+                local ok1 = pcall(function() FishClient.click(true) end)
+                task.defer(function()
+                    local ok2 = pcall(function() FishClient.click(false) end)
+                    if not ok1 or not ok2 then
+                        warn("[AutoFish] FishClient.click 失败，已跳过本帧")
+                    end
+                end)
             end
         end
     elseif phase == "bite" then
