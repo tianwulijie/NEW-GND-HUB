@@ -126,6 +126,14 @@ function pickups.setTeleportPos(pos)
     state.customTeleportPos = pos
 end
 
+function pickups.clearTeleportPos()
+    state.customTeleportPos = nil
+end
+
+function pickups.getTeleportPos()
+    return state.customTeleportPos
+end
+
 function pickups.start()
     if conn then return end
     conn = RunService.RenderStepped:Connect(function()
