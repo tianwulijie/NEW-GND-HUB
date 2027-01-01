@@ -1,0 +1,423 @@
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local VirtualUser = game:GetService("VirtualUser")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 15)
+
+local START_POS = Vector3.new(278, -100, 341)
+local LOBBY_POS = Vector3.new(278, 440, 341)
+local CHECKPOINTS = {
+    Vector3.new(-72.676, 200.096, -11596.658),
+    Vector3.new(658.992, 197.464, -11236.663),
+    Vector3.new(-641.247, 199.738, -11241.931),
+}
+local FINISH_POS = Vector3.new(722.14, 96.67, -10558.66)
+
+local RACE_THRESHOLD = 59
+local ROUND_COUNT = 20
+local LAP_GAP = 0.15
+local CHECKPOINT_GAP = 0.45
+local LAP2_DELAY = 5
+local COOLDOWN = 120
+local AUTO_TP_START = true
+local AUTO_RACE_START = true
+local GINGERBREAD_GAP = 0.15
+local MIN_PLAYERS = 3
+local CONFIG_FILE = "gingerbread.lua"
+
+if getgenv then
+    if getgenv().GingerbreadAntiAfk then getgenv().GingerbreadAntiAfk:Disconnect() end
+    if getgenv().GingerbreadAntiAfkLoop then task.cancel(getgenv().GingerbreadAntiAfkLoop) end
+    getgenv().GingerbreadAntiAfk = LocalPlayer.Idled:Connect(function()
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new())
+        end)
+    end)
+    getgenv().GingerbreadAntiAfkLoop = task.spawn(function()
+        while task.wait(240) do
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end
+    end)
+end
+
+local oldPlatform = Workspace:FindFirstChild("GingerbreadRestPlatform")
+if oldPlatform then oldPlatform:Destroy() end
+local platform = Instance.new("Part")
+platform.Name = "GingerbreadRestPlatform"
+platform.Size = Vector3.new(40, 2, 40)
+platform.Position = START_POS - Vector3.new(0, 1, 0)
+platform.Anchored = true
+platform.CanCollide = true
+platform.Transparency = 0.6
+platform.Material = Enum.Material.SmoothPlastic
+platform.Color = Color3.fromRGB(170, 70, 255)
+platform.Parent = Workspace
+
+local guiParent = (gethui and gethui()) or CoreGui or PlayerGui
+local oldGui = guiParent:FindFirstChild("GingerbreadDropUI")
+if oldGui then oldGui:Destroy() end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "GingerbreadDropUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.DisplayOrder = 999999
+ScreenGui.Parent = guiParent
+
+local Frame = Instance.new("Frame")
+Frame.Size = UDim2.new(0, 200, 0, 135)
+Frame.Position = UDim2.new(0.5, -100, 0.15, 0)
+Frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+Frame.BorderColor3 = Color3.fromRGB(170, 70, 255)
+Frame.Active = true
+Frame.Draggable = true
+Frame.Parent = ScreenGui
+Instance.new("UICorner", Frame).CornerRadius = UDim.new(0, 8)
+
+local function makeButton(text, yOffset)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 170, 0, 40)
+    btn.Position = UDim2.new(0.5, -85, 0, yOffset)
+    btn.Text = text
+    btn.BackgroundColor3 = Color3.fromRGB(220, 50, 50)
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 14
+    btn.Parent = Frame
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+    return btn
+end
+
+local TPButton = makeButton("Gingerbread TP: OFF", 12)
+local RaceButton = makeButton("Auto Race: OFF", 62)
+
+local AntiAfkLabel = Instance.new("TextLabel")
+AntiAfkLabel.Size = UDim2.new(0, 170, 0, 20)
+AntiAfkLabel.Position = UDim2.new(0.5, -85, 0, 108)
+AntiAfkLabel.BackgroundTransparency = 1
+AntiAfkLabel.Text = "Anti-AFK: Active"
+AntiAfkLabel.TextColor3 = Color3.fromRGB(120, 230, 120)
+AntiAfkLabel.Font = Enum.Font.GothamSemibold
+AntiAfkLabel.TextSize = 12
+AntiAfkLabel.Parent = Frame
+
+local tpEnabled, raceEnabled = false, false
+local tpThread, raceThread = nil, nil
+local isInRace, wasRacing, raceEnded = false, false, false
+
+local function teleportTo(char, root, pos, yOffset)
+    root.Anchored = false
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    char:PivotTo(CFrame.new(pos + Vector3.new(0, yOffset or 3, 0)))
+end
+
+local function touchNearby(root, pos, radius)
+    if not firetouchinterest then return end
+    local world = Workspace:FindFirstChild("RaceWorld") or Workspace
+    for _, part in ipairs(world:GetDescendants()) do
+        if part:IsA("BasePart") and (part.Position - pos).Magnitude <= (radius or 45) then
+            local isTarget = part:FindFirstChildOfClass("TouchTransmitter")
+                or part.Name:lower():find("point")
+                or part.Name:lower():find("finish")
+                or part.Name == "Cube.054"
+            if isTarget then
+                pcall(function()
+                    firetouchinterest(root, part, 0)
+                    task.wait(0.03)
+                    firetouchinterest(root, part, 1)
+                end)
+            end
+        end
+    end
+end
+
+local function hopServer()
+    if raceEnded then return end
+    raceEnded = true
+    TPButton.Text = "Server Hopping..."
+    TPButton.BackgroundColor3 = Color3.fromRGB(230, 150, 30)
+    local queueOnTeleport = (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
+    if queueOnTeleport and isfile and readfile and isfile(CONFIG_FILE) then
+        queueOnTeleport(readfile(CONFIG_FILE))
+    end
+    local placeId, jobId = game.PlaceId, game.JobId
+    local ok, data = pcall(function()
+        return HttpService:JSONDecode(game:HttpGet("https://roblox.com" .. placeId .. "/servers/Public?sortOrder=Desc&limit=100"))
+    end)
+    if ok and data and data.data then
+        for _, server in ipairs(data.data) do
+            if server.id ~= jobId and server.playing > MIN_PLAYERS and server.playing < server.maxPlayers then
+                TeleportService:TeleportToPlaceInstance(placeId, server.id, LocalPlayer)
+                return
+            end
+        end
+    end
+    TeleportService:Teleport(placeId, LocalPlayer)
+end
+
+local function parsePos(value)
+    if typeof(value) == "CFrame" then return value.Position end
+    if typeof(value) == "Vector3" then return value end
+    if typeof(value) == "string" then
+        local x, y, z = value:match("^%s*([%-%.%d]+)%s*,%s*([%-%.%d]+)%s*,%s*([%-%.%d]+)")
+        if x and y and z then return Vector3.new(tonumber(x), tonumber(y), tonumber(z)) end
+    end
+    return nil
+end
+
+local function getDrops(fromPos)
+    local thrown = Workspace:FindFirstChild("Thrown")
+    local drops = thrown and thrown:FindFirstChild("GingerbreadDrops")
+    if not drops then return {} end
+    local list = {}
+    for _, obj in ipairs(drops:GetChildren()) do
+        if obj.Name == "Gingerbread" then
+            local pos = parsePos(obj:GetAttribute("Rest"))
+            if pos then table.insert(list, { obj = obj, pos = pos }) end
+        end
+    end
+    local sorted, cursor = {}, fromPos
+    while #list > 0 do
+        local bestIdx, bestDist = 1, math.huge
+        for i, item in ipairs(list) do
+            local d = (cursor - item.pos).Magnitude
+            if d < bestDist then bestDist, bestIdx = d, i end
+        end
+        local chosen = table.remove(list, bestIdx)
+        table.insert(sorted, chosen)
+        cursor = chosen.pos
+    end
+    return sorted
+end
+
+local function getGingerbreadLine()
+    local world = Workspace:FindFirstChild("RaceWorld") or Workspace
+    local lines = world:FindFirstChild("Gingerbread lines", true)
+    local result = {}
+    if not lines then return result end
+    local children = lines:GetChildren()
+    table.sort(children, function(a, b)
+        return (tonumber(a.Name:match("%d+")) or 999) < (tonumber(b.Name:match("%d+")) or 999)
+    end)
+    for _, group in ipairs(children) do
+        local items = {}
+        for _, child in ipairs(group:GetChildren()) do
+            local part = child:FindFirstChild("Plane.001", true)
+                or child:FindFirstChild("Sphere", true)
+                or child:FindFirstChildWhichIsA("BasePart", true)
+            local pos = part and part.Position or (child:IsA("Model") and child:GetPivot().Position)
+            if pos then table.insert(items, { model = child, pos = pos }) end
+        end
+        if #items > 1 then
+            local minPos, maxPos = items[1].pos, items[1].pos
+            for _, item in ipairs(items) do
+                if (item.pos.X + item.pos.Z) < (minPos.X + minPos.Z) then minPos = item.pos end
+                if (item.pos.X + item.pos.Z) > (maxPos.X + maxPos.Z) then maxPos = item.pos end
+            end
+            local axis = maxPos - minPos
+            table.sort(items, function(a, b)
+                return (a.pos - minPos):Dot(axis) < (b.pos - minPos):Dot(axis)
+            end)
+        end
+        for _, item in ipairs(items) do table.insert(result, item) end
+    end
+    return result
+end
+
+local function getRaceTimer()
+    local map = Workspace:FindFirstChild("Map")
+    local christmas = map and map:FindFirstChild("Christmas")
+    local lobby = christmas and christmas:FindFirstChild("RaceLobby")
+    local sign = lobby and lobby:FindFirstChild("Sign")
+    local surfaceGui = sign and sign:FindFirstChild("SurfaceGui")
+    local panel = surfaceGui and surfaceGui:FindFirstChild("Panel")
+    local timeLabel = panel and panel:FindFirstChild("Time")
+    if timeLabel and timeLabel:IsA("TextLabel") then
+        local clean = timeLabel.Text:gsub("<[^>]+>", "")
+        local m, s = clean:match("(%d+):(%d%d)")
+        if m and s then return tonumber(m) * 60 + tonumber(s) end
+        local n = clean:match("(%d+)")
+        if n then return tonumber(n) end
+    end
+    return nil
+end
+
+local toggleTP
+local function stopRace()
+    isInRace = false
+    if wasRacing then
+        wasRacing = false
+        toggleTP(true)
+    end
+end
+
+local function startRaceLoop()
+    if raceThread then task.cancel(raceThread) end
+    raceThread = task.spawn(function()
+        while raceEnabled do
+            local timer = getRaceTimer()
+            if timer and timer <= RACE_THRESHOLD and timer > 0 then
+                isInRace = true
+                if tpEnabled then
+                    wasRacing = true
+                    toggleTP(false)
+                end
+                local char = LocalPlayer.Character
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                if char and root and (root.Position - LOBBY_POS).Magnitude > 6 then
+                    teleportTo(char, root, LOBBY_POS, 3)
+                end
+                for countdown = timer + ROUND_COUNT, 1, -1 do
+                    if not raceEnabled then break end
+                    RaceButton.Text = "Starting in " .. countdown .. "s..."
+                    RaceButton.BackgroundColor3 = Color3.fromRGB(230, 150, 30)
+                    task.wait(1)
+                end
+                if raceEnabled then
+                    for lap = 1, 2 do
+                        if not raceEnabled or not LocalPlayer.Character then break end
+                        local line = getGingerbreadLine()
+                        RaceButton.Text = "Gingerbread (Lap " .. lap .. "/2)..."
+                        RaceButton.BackgroundColor3 = Color3.fromRGB(230, 150, 30)
+                        for _, item in ipairs(line) do
+                            if not raceEnabled or not LocalPlayer.Character then break end
+                            local root = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                            if root then
+                                teleportTo(LocalPlayer.Character, root, item.pos, 3)
+                                if firetouchinterest and item.model then
+                                    for _, part in ipairs(item.model:GetDescendants()) do
+                                        if part:IsA("BasePart") then
+                                            pcall(function()
+                                                firetouchinterest(root, part, 0)
+                                                firetouchinterest(root, part, 1)
+                                            end)
+                                        end
+                                    end
+                                end
+                                task.wait(LAP_GAP)
+                            end
+                        end
+                        RaceButton.Text = "Checkpoints (Lap " .. lap .. "/2)..."
+                        for _, cp in ipairs(CHECKPOINTS) do
+                            if not raceEnabled or not LocalPlayer.Character then break end
+                            local root = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                            if root then
+                                teleportTo(LocalPlayer.Character, root, cp, 0)
+                                touchNearby(root, cp, 50)
+                                task.wait(CHECKPOINT_GAP)
+                            end
+                        end
+                        if raceEnabled and LocalPlayer.Character then
+                            local root = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                            if root then
+                                teleportTo(LocalPlayer.Character, root, FINISH_POS, 3)
+                                touchNearby(root, FINISH_POS, 50)
+                                task.wait(CHECKPOINT_GAP)
+                            end
+                        end
+                        if lap == 1 and raceEnabled then
+                            for wait = LAP2_DELAY, 1, -1 do
+                                if not raceEnabled then break end
+                                RaceButton.Text = "Lap 2 in " .. wait .. "s..."
+                                task.wait(1)
+                            end
+                        end
+                    end
+                end
+                for cooldown = COOLDOWN, 1, -1 do
+                    if not raceEnabled then break end
+                    RaceButton.Text = "Cooldown: " .. cooldown .. "s..."
+                    RaceButton.BackgroundColor3 = Color3.fromRGB(230, 150, 30)
+                    task.wait(1)
+                end
+                if raceEnabled then
+                    RaceButton.Text = "Auto Race: ON"
+                    RaceButton.BackgroundColor3 = Color3.fromRGB(50, 180, 50)
+                end
+                stopRace()
+            end
+            task.wait(0.25)
+        end
+    end)
+end
+
+local function startTPLoop()
+    if tpThread then task.cancel(tpThread) end
+    tpThread = task.spawn(function()
+        while tpEnabled do
+            if not isInRace then
+                if #Players:GetPlayers() <= MIN_PLAYERS then
+                    hopServer()
+                    break
+                end
+                local char = LocalPlayer.Character
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                if char and root then
+                    local drops = getDrops(root.Position)
+                    if #drops > 0 then
+                        for _, drop in ipairs(drops) do
+                            if not tpEnabled or isInRace or not LocalPlayer.Character then break end
+                            if drop.obj and drop.obj.Parent then
+                                local r = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                                if r then
+                                    teleportTo(LocalPlayer.Character, r, drop.pos, 3)
+                                    task.wait(GINGERBREAD_GAP)
+                                end
+                            end
+                        end
+                        if tpEnabled and not isInRace and LocalPlayer.Character then
+                            local r = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                            if r then teleportTo(LocalPlayer.Character, r, START_POS, 3) end
+                        end
+                    elseif (root.Position - START_POS).Magnitude > 12 then
+                        teleportTo(char, root, START_POS, 3)
+                    end
+                end
+            end
+            task.wait(0.1)
+        end
+    end)
+end
+
+toggleTP = function(enabled)
+    tpEnabled = enabled
+    TPButton.Text = tpEnabled and "Gingerbread TP: ON" or "Gingerbread TP: OFF"
+    TPButton.BackgroundColor3 = tpEnabled and Color3.fromRGB(50, 180, 50) or Color3.fromRGB(220, 50, 50)
+    if tpEnabled then startTPLoop() else
+        if tpThread then task.cancel(tpThread) tpThread = nil end
+    end
+end
+
+local function toggleRace(enabled)
+    raceEnabled = enabled
+    RaceButton.Text = raceEnabled and "Auto Race: ON" or "Auto Race: OFF"
+    RaceButton.BackgroundColor3 = raceEnabled and Color3.fromRGB(50, 180, 50) or Color3.fromRGB(220, 50, 50)
+    if raceEnabled then startRaceLoop() else
+        if raceThread then task.cancel(raceThread) raceThread = nil end
+        stopRace()
+    end
+end
+
+TPButton.MouseButton1Click:Connect(function() toggleTP(not tpEnabled) end)
+RaceButton.MouseButton1Click:Connect(function() toggleRace(not raceEnabled) end)
+
+task.spawn(function()
+    if not game:IsLoaded() then game.Loaded:Wait() end
+    if not LocalPlayer.Character then LocalPlayer.CharacterAdded:Wait() end
+    task.wait(1.5)
+    if AUTO_TP_START then toggleTP(true) end
+    if AUTO_RACE_START then toggleRace(true) end
+end)
+
+print("UI loaded successfully! 2-lap gingerbread sweep & checkpoints active.")
+
+return { setEnabled = toggleRace }
