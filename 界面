@@ -68,6 +68,14 @@ return function(modules)
             end
         end),
     })
+    FishSection:AddButton({
+        Title = "测试m1按键",
+        Callback = safeToggle(function()
+            if Fishing and Fishing.m1 then
+                Fishing.m1()
+            end
+        end),
+    })
     FishSection:AddToggle({ Title = "自动提钩", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AutoHook", v) end end) })
     FishSection:AddToggle({ Title = "自动收线", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AutoReel", v) end end) })
     FishSection:AddToggle({ Title = "自动补抛", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AutoRecast", v) end end) })
