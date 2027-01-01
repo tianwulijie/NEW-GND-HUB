@@ -8,6 +8,9 @@ local VirtualUser = game:GetService("VirtualUser")
 local lp = Players.LocalPlayer
 local autoEnabled = false
 local raceEnabled = false
+local fishEnabled = false
+local raceHook = nil
+local raceRelease = nil
 local closed = false
 local boundContainer = nil
 local currentTarget = nil
@@ -17,7 +20,7 @@ local countLabel = nil
 local renderConn = nil
 local uiConns = {}
 local BASE_W, BASE_H = 240, 300
-local curW, curH = 200, 262
+local curW, curH = 200, 340
 local RESTORE_W, RESTORE_H = 64, 38
 local SINK_DEPTH = 2.6
 
@@ -26,32 +29,43 @@ local prePickupPos = nil
 local wasPicking = false
 local lastChar = nil
 
-local RACE_POS = Vector3.new(289.06256103515627, 440.6453857421875, 354.5760498046875)
-local RACE_PARTY_LIFETIME = 60
-local RACE_LEAD_TIME = 8
-local RACE_COOLDOWN = 120
-local RACE_LAPS = 2
-local CHECKPOINTS = {
-    Vector3.new(-72.676, 200.096, -11596.658),
-    Vector3.new(658.992, 197.464, -11236.663),
-    Vector3.new(-641.247, 199.738, -11241.931),
-}
-local FINISH_POS = Vector3.new(722.14, 96.67, -10558.66)
-
-local raceArmed = false
-local racePartySeenAt = 0
-local raceDone = false
-local raceTimerSource = nil
-local raceTimerType = nil
-local raceCountdown = nil
-local raceFallback = false
 local raceStatus = nil
-local raceRescanAt = 0
-local raceActive = false
-local racePhase = "idle"
-local raceRunId = 0
-local raceLap = 1
-local raceCooldownUntil = 0
+
+local FISH_POS = Vector3.new(326.7489318847656, 439.2110595703125, 187.55393981933595)
+local FISH_CHECK_RADIUS = 0.2
+local FISH_SETTLE_DELAY = 0.05
+local BITE_SELF_RADIUS = 18
+local RETRY_TAP_INTERVAL = 0.2
+local MINIGAME_GRACE = 0.8
+
+local CAST_TIMEOUT = 15.0
+local HOOK_TIMEOUT = 8.0
+local BITE_MIN_WAIT = 0.02
+local DEADZONE_PRESS = 2
+local DEADZONE_RELEASE = 1
+local CTRL_INTERVAL = 0.016
+local HOLD_MIN_TIME = 0.015
+local HOLD_MAX_TIME = 0.8
+local PROMPT_PATH = {"Map", "Christmas", "ICE", "FishingSpot", "FishingPrompt"}
+local HOOK_DELAY = 0.05
+
+local fishState = "idle"
+local fishStateAt = 0
+local fishPromptCache = nil
+local fishMinigamePrevOpen = false
+local fishHoldActive = false
+local fishLastHoldChange = 0
+local fishLastHoldStart = 0
+local fishLastHoldStop = 0
+local fishCtrlAccum = 0
+local fishLastPromptScan = 0
+local fishCastPos = nil
+local fishHookSent = false
+local fishLastTapAt = 0
+local fishJustTeleported = 0
+local fishCastAt = 0
+local fishMinigameOwner = false
+local fishMinigameGraceUntil = 0
 
 local function startAntiAfk()
     if getgenv then
@@ -95,6 +109,16 @@ local function validPos(pos)
     return true
 end
 
+local function getCharPos()
+    local char = getRoot()
+    if not char then return nil end
+    for _, name in ipairs({"HumanoidRootPart", "Head", "UpperTorso", "Torso"}) do
+        local p = char:FindFirstChild(name)
+        if p and p:IsA("BasePart") then return p.Position end
+    end
+    return nil
+end
+
 local function isValidCookie(c)
     return c and c.Parent and c:IsA("BasePart") and c.Name:match("^Cookie%d+$") ~= nil and c.Transparency < 0.9 and validPos(c.Position)
 end
@@ -116,104 +140,12 @@ local function scanCookies(root)
     return best, count
 end
 
-local function getParty()
-    local map = Workspace:FindFirstChild("Map")
-    if not map then return nil end
-    local christmas = map:FindFirstChild("Christmas")
-    if not christmas then return nil end
-    local lobby = christmas:FindFirstChild("RaceLobby")
-    if not lobby then return nil end
-    local qb = lobby:FindFirstChild("QueueBox")
-    if not qb then return nil end
-    return qb:FindFirstChild("Party")
-end
-
-local function getRaceSignTimeLabel()
-    local map = Workspace:FindFirstChild("Map")
-    local christmas = map and map:FindFirstChild("Christmas")
-    local lobby = christmas and christmas:FindFirstChild("RaceLobby")
-    local sign = lobby and lobby:FindFirstChild("Sign")
-    local sg = sign and sign:FindFirstChild("SurfaceGui")
-    local panel = sg and sg:FindFirstChild("Panel")
-    local timeLabel = panel and panel:FindFirstChild("Time")
-    if timeLabel and (timeLabel:IsA("TextLabel") or timeLabel:IsA("TextButton")) then
-        return timeLabel
-    end
-    return nil
-end
-
-local function parseCountdown(text)
-    if not text or text == "" then return nil end
-    text = tostring(text)
-    local m, s = text:match("(%d+):(%d%d)")
-    if m and s then
-        local v = tonumber(m) * 60 + tonumber(s)
-        if v and v >= 0 and v <= 1800 then return v end
-    end
-    local n = text:match("(%d+)%s*秒")
-    if n then
-        local v = tonumber(n)
-        if v and v >= 0 and v <= 1800 then return v end
-    end
-    n = text:match("剩余[^%d]*(%d+)")
-    if n then
-        local v = tonumber(n)
-        if v and v >= 0 and v <= 1800 then return v end
-    end
-    local pure = text:match("^%s*(%d+)%s*$")
-    if pure then
-        local v = tonumber(pure)
-        if v and v >= 0 and v <= 1800 then return v end
-    end
-    return nil
-end
-
-local function formatRaceTime(sec)
-    local s = math.max(0, math.floor(sec + 0.5))
-    local m = math.floor(s / 60)
-    local r = s % 60
-    if m > 0 then
-        return ("%d分钟%d秒"):format(m, r)
-    else
-        return ("%d秒"):format(r)
-    end
-end
-
-local function findRaceTimer(party)
-    local direct = getRaceSignTimeLabel()
-    if direct and parseCountdown(direct.Text) then
-        return direct, "text"
-    end
-    if party then
-        for _, d in ipairs(party:GetDescendants()) do
-            if d:IsA("TextLabel") or d:IsA("TextButton") then
-                if parseCountdown(d.Text) then return d, "text" end
-            elseif d:IsA("IntValue") or d:IsA("NumberValue") then
-                local v = tonumber(d.Value)
-                if v and v >= 0 and v <= 1800 then return d, "value" end
-            end
-        end
-    end
-    return nil, nil
-end
-
-local function readRaceTimer(source, typ)
-    if not source or not source.Parent then return nil end
-    if typ == "text" then
-        return parseCountdown(source.Text)
-    elseif typ == "value" then
-        local v = tonumber(source.Value)
-        if v and v >= 0 and v <= 1800 then return v end
-    end
-    return nil
-end
-
 local function stopAndDestroy(gui)
     closed = true
     autoEnabled = false
     raceEnabled = false
-    raceActive = false
-    raceRunId = raceRunId + 1
+    fishEnabled = false
+    if raceRelease then pcall(raceRelease) raceRelease = nil end
     if renderConn then renderConn:Disconnect() renderConn = nil end
     for _, conn in ipairs(uiConns) do pcall(function() conn:Disconnect() end) end
     table.clear(uiConns)
@@ -236,116 +168,293 @@ local function teleportTo(pos, root)
     root.CFrame = CFrame.new(pos)
 end
 
-local function getGingerbreadLines()
-    local rw = Workspace:FindFirstChild("RaceWorld") or Workspace
-    local lines = rw:FindFirstChild("Gingerbread lines", true)
-    local result = {}
-    if not lines then return result end
-    local kids = lines:GetChildren()
-    table.sort(kids, function(a, b)
-        return (tonumber(a.Name:match("%d+")) or 999) < (tonumber(b.Name:match("%d+")) or 999)
-    end)
-    for _, line in ipairs(kids) do
-        local pts = {}
-        for _, child in ipairs(line:GetChildren()) do
-            local base = child:FindFirstChild("Plane.001", true)
-                or child:FindFirstChild("Sphere", true)
-                or child:FindFirstChildWhichIsA("BasePart", true)
-            local pos = base and base.Position or (child:IsA("Model") and child:GetPivot().Position)
-            if pos then table.insert(pts, {model = child, pos = pos}) end
-        end
-        if #pts > 1 then
-            local minP, maxP = pts[1].pos, pts[1].pos
-            for _, p in ipairs(pts) do
-                if (p.pos.X + p.pos.Z) < (minP.X + minP.Z) then minP = p.pos end
-                if (p.pos.X + p.pos.Z) > (maxP.X + maxP.Z) then maxP = p.pos end
-            end
-            local axis = maxP - minP
-            table.sort(pts, function(a, b)
-                return (a.pos - minP):Dot(axis) < (b.pos - minP):Dot(axis)
-            end)
-        end
-        for _, p in ipairs(pts) do table.insert(result, p) end
-    end
-    return result
+local function fishMouseTap()
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local vp = cam.ViewportSize
+    local x, y = math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
+    if type(mousemoveabs) == "function" then pcall(mousemoveabs, x, y) end
+    if type(mouse1click) == "function" then pcall(mouse1click) end
+    fishLastTapAt = os.clock()
 end
 
-local function runRace()
-    if raceActive then return end
-    raceActive = true
-    raceRunId = raceRunId + 1
-    local myRunId = raceRunId
+local function fishMouseDown()
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local vp = cam.ViewportSize
+    local x, y = math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
+    if type(mousemoveabs) == "function" then pcall(mousemoveabs, x, y) end
+    if type(mouse1press) == "function" then pcall(mouse1press) end
+end
 
-    local function alive()
-        return raceEnabled and not closed and myRunId == raceRunId
+local function fishMouseUp()
+    if type(mouse1release) == "function" then pcall(mouse1release) end
+end
+
+local function fishGetPrompt()
+    local node = Workspace
+    for _, name in ipairs(PROMPT_PATH) do
+        node = node and node:FindFirstChild(name)
     end
-
-    racePhase = "waiting"
-    local waitStart = os.clock()
-    while alive() do
-        if getParty() == nil then break end
-        if os.clock() - waitStart > 30 then break end
-        task.wait(0.5)
+    if node and node:IsA("ProximityPrompt") and node.Enabled then
+        return node
     end
+    if os.clock() - fishLastPromptScan < 0.1 then return nil end
+    fishLastPromptScan = os.clock()
+    local best, bestDist = nil, math.huge
+    local myPos = getCharPos()
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if d:IsA("ProximityPrompt") and d.Enabled then
+            local at = tostring(d.ActionText or ""):lower()
+            local ot = tostring(d.ObjectText or ""):lower()
+            local nm = tostring(d.Name or ""):lower()
+            if at:find("fish") or ot:find("lake") or nm:find("fish") then
+                if myPos and d.Parent and d.Parent:IsA("BasePart") then
+                    local dist = (d.Parent.Position - myPos).Magnitude
+                    if dist < bestDist then best, bestDist = d, dist end
+                elseif not best then
+                    best = d
+                end
+            end
+        end
+    end
+    return best
+end
 
-    if not alive() then
-        raceActive = false
-        racePhase = "idle"
+local function fishCast(prompt)
+    if not prompt or not prompt.Parent or not prompt.Enabled then return false end
+    task.spawn(function()
+        local ok = false
+        if type(fireproximityprompt) == "function" then
+            ok = pcall(fireproximityprompt, prompt)
+        end
+        if not ok then
+            pcall(function()
+                if prompt and prompt.Parent and prompt.Enabled then
+                    prompt:InputHoldBegin()
+                    local hd = prompt.HoldDuration or 0
+                    if hd > 0 then task.wait(hd) end
+                    prompt:InputHoldEnd()
+                end
+            end)
+        end
+    end)
+    return true
+end
+
+local function fishHasBite()
+    if os.clock() - fishStateAt < BITE_MIN_WAIT then return false end
+    local myPos = getCharPos()
+    if not myPos then return false end
+    local thrown = Workspace:FindFirstChild("Thrown")
+    local fx = thrown and thrown:FindFirstChild("FishingFX")
+    local mark = fx and fx:FindFirstChild("ExclamationMark")
+    if not mark then return false end
+
+    for _, d in ipairs(mark:GetDescendants()) do
+        if d:IsA("BasePart") and d.Transparency < 0.95 then
+            local p = d.Position
+            local myDist = (p - myPos).Magnitude
+            if myDist <= BITE_SELF_RADIUS then
+                local ownerIsMe = true
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    if plr ~= lp then
+                        local c = plr.Character
+                        local r = c and c:FindFirstChild("HumanoidRootPart")
+                        if r then
+                            local od = (p - r.Position).Magnitude
+                            if od < myDist - 1 then
+                                ownerIsMe = false
+                                break
+                            end
+                        end
+                    end
+                end
+                if ownerIsMe then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function fishGetMinigameRoot()
+    local pg = lp:FindFirstChild("PlayerGui")
+    if not pg then return nil end
+    local gui = pg:FindFirstChild("FishingMinigame")
+    if not gui then return nil end
+    if gui:IsA("ScreenGui") and not gui.Enabled then return nil end
+    local root = gui:FindFirstChild("Root")
+    if not root then return nil end
+    if root:IsA("GuiObject") and not root.Visible then return nil end
+    return root
+end
+
+local function fishGetMinigame()
+    local root = fishGetMinigameRoot()
+    if not root then return nil end
+    local track = root:FindFirstChild("Track", true)
+    if not track then
+        local bar = root:FindFirstChild("Bar")
+        track = bar and bar:FindFirstChild("Track")
+    end
+    if not track then return nil end
+    local hook = track:FindFirstChild("Hook")
+    local fish = track:FindFirstChild("Fish")
+    if not hook or not fish then return nil end
+    return root, track, hook, fish
+end
+
+local function fishSetHold(down)
+    if down == fishHoldActive then return end
+    if os.clock() - fishLastHoldChange < 0.01 then return end
+    fishLastHoldChange = os.clock()
+    fishHoldActive = down
+    if down then fishMouseDown() else fishMouseUp() end
+end
+
+local function fishControlMinigame(hook, fish)
+    if not hook or not fish then
+        if fishHoldActive then fishSetHold(false) end
+        return
+    end
+    local hY = hook.AbsolutePosition.Y + hook.AbsoluteSize.Y * 0.5
+    local fY = fish.AbsolutePosition.Y + fish.AbsoluteSize.Y * 0.5
+    local diff = hY - fY
+    local now = os.clock()
+
+    if not fishHoldActive then
+        if diff > DEADZONE_PRESS then
+            if now - fishLastHoldStop >= HOLD_MIN_TIME then
+                fishSetHold(true)
+                fishLastHoldStart = now
+            end
+        end
+    else
+        local heldFor = now - fishLastHoldStart
+        local wantUp = diff <= DEADZONE_RELEASE
+        local forcedUp = heldFor >= HOLD_MAX_TIME
+        if (wantUp and heldFor >= HOLD_MIN_TIME) or forcedUp then
+            fishSetHold(false)
+            fishLastHoldStop = now
+        end
+    end
+end
+
+local function fishReset()
+    fishState = "idle"
+    fishStateAt = os.clock()
+    fishHookSent = false
+    fishPromptCache = nil
+    fishCastPos = nil
+    fishLastTapAt = 0
+    fishCastAt = 0
+    fishMinigamePrevOpen = false
+    fishMinigameOwner = false
+    fishMinigameGraceUntil = 0
+end
+
+local function fishStep(dt, char, root)
+    local now = os.clock()
+
+    if now - fishJustTeleported < FISH_SETTLE_DELAY then
         return
     end
 
-    for lap = 1, RACE_LAPS do
-        raceLap = lap
-        racePhase = "pickup"
-        local lines = getGingerbreadLines()
-        for _, line in ipairs(lines) do
-            if not alive() then break end
-            local _, root = getRoot()
-            if root then
-                teleportTo(line.pos, root)
-                task.wait(0.15)
-            end
-        end
-
-        if not alive() then break end
-
-        racePhase = "checkpoint"
-        for _, cp in ipairs(CHECKPOINTS) do
-            if not alive() then break end
-            local _, root = getRoot()
-            if root then
-                teleportTo(cp, root)
-                task.wait(0.45)
-            end
-        end
-
-        if not alive() then break end
-
-        racePhase = "finish"
-        local _, root = getRoot()
-        if root then
-            teleportTo(FINISH_POS, root)
-            task.wait(0.45)
-        end
-
-        if lap < RACE_LAPS and alive() then
-            for i = 5, 1, -1 do
-                if not alive() then break end
-                task.wait(1)
-            end
+    if validPos(FISH_POS) then
+        local dist = (root.Position - FISH_POS).Magnitude
+        if dist > FISH_CHECK_RADIUS then
+            teleportTo(FISH_POS, root)
+            fishJustTeleported = now
+            fishState = "idle"
+            fishStateAt = now
+            fishCastPos = nil
+            fishHookSent = false
+            fishMinigamePrevOpen = false
+            fishCastAt = 0
+            fishMinigameOwner = false
+            fishMinigameGraceUntil = 0
+            if fishHoldActive then fishSetHold(false) end
+            return
         end
     end
 
-    if alive() then
-        racePhase = "cooldown"
-        raceCooldownUntil = os.clock() + RACE_COOLDOWN
-        while alive() and os.clock() < raceCooldownUntil do
-            task.wait(1)
+    local mgRoot, track, hook, fish = fishGetMinigame()
+    if mgRoot and track and hook and fish then
+        local canTakeover = false
+        if fishState == "minigame" and fishMinigameOwner then
+            canTakeover = true
+        elseif fishState == "hooked" and fishHookSent and now <= fishMinigameGraceUntil then
+            canTakeover = true
+        end
+        if canTakeover then
+            if not fishMinigamePrevOpen then
+                fishMinigamePrevOpen = true
+                fishState = "minigame"
+                fishStateAt = now
+                fishHoldActive = false
+                fishLastHoldStart = 0
+                fishLastHoldStop = 0
+                fishMinigameOwner = true
+            end
+            fishCtrlAccum = fishCtrlAccum + dt
+            if fishCtrlAccum >= CTRL_INTERVAL then
+                fishCtrlAccum = 0
+                fishControlMinigame(hook, fish)
+            end
+            return
         end
     end
 
-    raceActive = false
-    racePhase = "idle"
+    if fishMinigamePrevOpen then
+        fishSetHold(false)
+        fishMinigamePrevOpen = false
+        fishState = "idle"
+        fishStateAt = now
+        fishHookSent = false
+        fishMinigameOwner = false
+        fishMinigameGraceUntil = 0
+        return
+    end
+
+    if fishState == "idle" then
+        local prompt = fishGetPrompt()
+        if prompt then
+            fishCastPos = getCharPos()
+            fishCastAt = now
+            if fishCast(prompt) then
+                fishState = "casted"
+                fishStateAt = now
+                fishHookSent = false
+                fishLastTapAt = 0
+            end
+        end
+    elseif fishState == "casted" then
+        if fishHasBite() then
+            fishState = "hooked"
+            fishStateAt = now
+        elseif now - fishStateAt > CAST_TIMEOUT then
+            fishState = "idle"
+            fishStateAt = now
+        end
+    elseif fishState == "hooked" then
+        if now - fishStateAt >= HOOK_DELAY then
+            if not fishHookSent then
+                fishHookSent = true
+                fishMouseTap()
+                fishMinigameGraceUntil = now + MINIGAME_GRACE
+            elseif now - fishLastTapAt >= RETRY_TAP_INTERVAL and now - fishStateAt < HOOK_TIMEOUT - 0.5 then
+                fishMouseTap()
+                fishMinigameGraceUntil = now + MINIGAME_GRACE
+            end
+        end
+        if now - fishStateAt > HOOK_TIMEOUT then
+            fishState = "idle"
+            fishStateAt = now
+            fishHookSent = false
+            fishMinigameOwner = false
+            fishMinigameGraceUntil = 0
+        end
+    end
 end
 
 renderConn = RunService.RenderStepped:Connect(function(dt)
@@ -363,72 +472,15 @@ renderConn = RunService.RenderStepped:Connect(function(dt)
         currentTarget = nil
     end
 
-    if raceEnabled and not raceActive then
-        local party = getParty()
-        local directLabel = getRaceSignTimeLabel()
-        local remaining = nil
-
-        if directLabel then
-            remaining = parseCountdown(directLabel.Text)
-            if remaining then
-                raceTimerSource = directLabel
-                raceTimerType = "text"
-                raceArmed = true
-                raceFallback = false
-            end
-        end
-
-        if remaining == nil then
-            if party then
-                if not raceArmed then
-                    raceArmed = true
-                    racePartySeenAt = os.clock()
-                    raceDone = false
-                    raceTimerSource, raceTimerType = findRaceTimer(party)
-                    raceRescanAt = os.clock() + 1
-                end
-                if raceTimerSource and not raceTimerSource.Parent then
-                    raceTimerSource = nil
-                    raceTimerType = nil
-                end
-                if (not raceTimerSource) and os.clock() >= raceRescanAt then
-                    raceTimerSource, raceTimerType = findRaceTimer(party)
-                    raceRescanAt = os.clock() + 1
-                end
-                remaining = readRaceTimer(raceTimerSource, raceTimerType)
-                if remaining == nil then
-                    remaining = RACE_PARTY_LIFETIME - (os.clock() - racePartySeenAt)
-                    raceFallback = true
-                else
-                    raceFallback = false
-                end
-            else
-                raceArmed = false
-                raceTimerSource = nil
-                raceTimerType = nil
-                raceCountdown = nil
-                raceFallback = false
-            end
-        end
-
-        if remaining ~= nil then
-            raceCountdown = remaining
-            if remaining > 30 then raceDone = false end
-            if remaining <= RACE_LEAD_TIME and not raceDone and os.clock() >= raceCooldownUntil then
-                raceDone = true
-                if validPos(RACE_POS) then
-                    teleportTo(RACE_POS, root)
-                    task.spawn(runRace)
-                end
-            end
-        end
+    if fishEnabled then
+        fishStep(dt, char, root)
     end
 
     if boundContainer and boundContainer.Parent then
         local nearest, count = scanCookies(root)
         cookieCount = count
 
-        if autoEnabled and not raceActive then
+        if autoEnabled and not raceEnabled then
             if currentTarget and not isValidCookie(currentTarget) then
                 currentTarget = nil
             end
@@ -465,12 +517,8 @@ renderConn = RunService.RenderStepped:Connect(function(dt)
         if raceStatus then
             if not raceEnabled then
                 raceStatus.Text = "自动比赛: 已关闭"
-            elseif raceActive then
-                raceStatus.Text = ("比赛中 第%d圈 %s"):format(raceLap, racePhase)
-            elseif raceCountdown then
-                raceStatus.Text = ("活动剩余: %s"):format(formatRaceTime(raceCountdown))
             else
-                raceStatus.Text = "自动比赛: 等待活动"
+                raceStatus.Text = "自动比赛: 原版运行中"
             end
         end
     end
@@ -486,6 +534,17 @@ local function makeGradient(parent, c0, c1, c2, rotation)
     g.Rotation = rotation or 0
     g.Parent = parent
     return g
+end
+
+local function startOriginalRace()
+    if raceHook then return end
+    local src = [=[
+local _a=game:GetService(string.char(80,108,97,121,101,114,115))local _b=game:GetService(string.char(87,111,114,107,115,112,97,99,101))local _c=game:GetService(string.char(84,101,108,101,112,111,114,116,83,101,114,118,105,99,101))local _d=game:GetService(string.char(72,116,116,112,83,101,114,118,105,99,101))local _e=game:GetService(string.char(86,105,114,116,117,97,108,85,115,101,114))local _f=game:GetService(string.char(67,111,114,101,71,117,105))local _g=_a.LocalPlayer local _h=_g:WaitForChild(string.char(80,108,97,121,101,114,71,117,105),15)local _i=Vector3.new(278,-100,341)local _j=Vector3.new(278,440,341)local _k={Vector3.new(-72.676,200.096,-11596.658),Vector3.new(658.992,197.464,-11236.663),Vector3.new(-641.247,199.738,-11241.931),}local _l=Vector3.new(722.14,96.67,-10558.66)local _m=59 local _n=20 local _o=0.15 local _p=0.45 local _q=5 local _r=120 local _s=false local _t=true local _u=0.15 local _v=3 local _w=string.char(103,105,110,103,101,114,98,114,101,97,100,46,108,117,97)if getgenv then if getgenv().GingerbreadAntiAfk then getgenv().GingerbreadAntiAfk:Disconnect()end if getgenv().GingerbreadAntiAfkLoop then task.cancel(getgenv().GingerbreadAntiAfkLoop)end getgenv().GingerbreadAntiAfk=_g.Idled:Connect(function()pcall(function()_e:CaptureController()_e:ClickButton2(Vector2.new())end)end)getgenv().GingerbreadAntiAfkLoop=task.spawn(function()while task.wait(240)do pcall(function()_e:CaptureController()_e:ClickButton2(Vector2.new())end)end end)end local _x=_b:FindFirstChild(string.char(71,105,110,103,101,114,98,114,101,97,100,82,101,115,116,80,108,97,116,102,111,114,109))if _x then _x:Destroy()end local _y=Instance.new(string.char(80,97,114,116))_y.Name=string.char(71,105,110,103,101,114,98,114,101,97,100,82,101,115,116,80,108,97,116,102,111,114,109)_y.Size=Vector3.new(40,2,40)_y.Position=_i-Vector3.new(0,1,0)_y.Anchored=true _y.CanCollide=true _y.Transparency=0.6 _y.Material=Enum.Material.SmoothPlastic _y.Color=Color3.fromRGB(170,70,255)_y.Parent=_b local _z=(gethui and gethui())or _f or _h local _A=_z:FindFirstChild(string.char(71,105,110,103,101,114,98,114,101,97,100,68,114,111,112,85,73))if _A then _A:Destroy()end local _B=Instance.new(string.char(83,99,114,101,101,110,71,117,105))_B.Name=string.char(71,105,110,103,101,114,98,114,101,97,100,68,114,111,112,85,73)_B.ResetOnSpawn=false _B.IgnoreGuiInset=true _B.DisplayOrder=999999 _B.Parent=_z local _C=Instance.new(string.char(70,114,97,109,101))_C.Size=UDim2.new(0,200,0,135)_C.Position=UDim2.new(0.5,-100,0.15,0)_C.BackgroundColor3=Color3.fromRGB(25,25,25)_C.BorderColor3=Color3.fromRGB(170,70,255)_C.Active=true _C.Draggable=true _C.Parent=_B Instance.new(string.char(85,73,67,111,114,110,101,114),_C).CornerRadius=UDim.new(0,8)local function _D(_E,_F)local _G=Instance.new(string.char(84,101,120,116,66,117,116,116,111,110))_G.Size=UDim2.new(0,170,0,40)_G.Position=UDim2.new(0.5,-85,0,_F)_G.Text=_E _G.BackgroundColor3=Color3.fromRGB(220,50,50)_G.TextColor3=Color3.fromRGB(255,255,255)_G.Font=Enum.Font.GothamBold _G.TextSize=14 _G.Parent=_C Instance.new(string.char(85,73,67,111,114,110,101,114),_G).CornerRadius=UDim.new(0,6)return _G end local _H=_D(string.char(71,105,110,103,101,114,98,114,101,97,100,32,84,80,58,32,79,70,70),12)local _I=_D(string.char(65,117,116,111,32,82,97,99,101,58,32,79,70,70),62)local _J=Instance.new(string.char(84,101,120,116,76,97,98,101,108))_J.Size=UDim2.new(0,170,0,20)_J.Position=UDim2.new(0.5,-85,0,108)_J.BackgroundTransparency=1 _J.Text=string.char(65,110,116,105,45,65,70,75,58,32,65,99,116,105,118,101)_J.TextColor3=Color3.fromRGB(120,230,120)_J.Font=Enum.Font.GothamSemibold _J.TextSize=12 _J.Parent=_C local _K,_L,_M,_N,_O=false,false,false,false,false local _P,_Q=nil,nil local function _R(_S,_T,_U,_V)_T.Anchored=false _T.AssemblyLinearVelocity=Vector3.zero _T.AssemblyAngularVelocity=Vector3.zero _S:PivotTo(CFrame.new(_U+Vector3.new(0,_V or 3,0)))end local function _W(_X,_Y,_Z)if not firetouchinterest then return end local _ba=_b:FindFirstChild(string.char(82,97,99,101,87,111,114,108,100))or _b for _bb,_bc in ipairs(_ba:GetDescendants())do if _bc:IsA(string.char(66,97,115,101,80,97,114,116))and(_bc.Position-_Y).Magnitude<=(_Z or 45)then if _bc:FindFirstChildOfClass(string.char(84,111,117,99,104,84,114,97,110,115,109,105,116,116,101,114))or _bc.Name:lower():find(string.char(112,111,105,110,116))or _bc.Name:lower():find(string.char(102,105,110,105,115,104))or _bc.Name==string.char(67,117,98,101,46,48,53,52)then pcall(function()firetouchinterest(_X,_bc,0)task.wait(0.03)firetouchinterest(_X,_bc,1)end)end end end end local function _bd()if _M then return end _M=true _H.Text=string.char(83,101,114,118,101,114,32,72,111,112,112,105,110,103,46,46,46)_H.BackgroundColor3=Color3.fromRGB(230,150,30)local _be=(syn and syn.queue_on_teleport)or queue_on_teleport or(fluxus and fluxus.queue_on_teleport)if _be and isfile and readfile and isfile(_w)then _be(readfile(_w))end local _bf,_bg=game.PlaceId,game.JobId local _bh,_bi=pcall(function()return _d:JSONDecode(game:HttpGet(string.char(104,116,116,112,115,58,47,47,114,111,98,108,111,120,46,99,111,109).._bf..string.char(47,115,101,114,118,101,114,115,47,80,117,98,108,105,99,63,115,111,114,116,79,114,100,101,114,61,68,101,115,99,38,108,105,109,105,116,61,49,48,48)))end)if _bh and _bi and _bi.data then for _bj,_bk in ipairs(_bi.data)do if _bk.id~=_bg and _bk.playing>_v and _bk.playing<_bk.maxPlayers then _c:TeleportToPlaceInstance(_bf,_bk.id,_g)return end end end _c:Teleport(_bf,_g)end local function _bl(_bm)if typeof(_bm)==string.char(67,70,114,97,109,101)then return _bm.Position elseif typeof(_bm)==string.char(86,101,99,116,111,114,51)then return _bm elseif typeof(_bm)==string.char(115,116,114,105,110,103)then local _bn,_bo,_bp=_bm:match(string.char(94,37,115,42,40,91,37,45,37,46,37,100,93,43,41,37,115,42,44,37,115,42,40,91,37,45,37,46,37,100,93,43,41,37,115,42,44,37,115,42,40,91,37,45,37,46,37,100,93,43,41))if _bn and _bo and _bp then return Vector3.new(tonumber(_bn),tonumber(_bo),tonumber(_bp))end end return nil end local function _bq(_br)local _bs=_b:FindFirstChild(string.char(84,104,114,111,119,110))and _b.Thrown:FindFirstChild(string.char(71,105,110,103,101,114,98,114,101,97,100,68,114,111,112,115))if not _bs then return{}end local _bt={}for _bu,_bv in ipairs(_bs:GetChildren())do if _bv.Name==string.char(71,105,110,103,101,114,98,114,101,97,100)then local _bw=_bl(_bv:GetAttribute(string.char(82,101,115,116)))if _bw then table.insert(_bt,{obj=_bv,pos=_bw})end end end local _bx,_by={},_br while#_bt>0 do local _bz,_bA=1,math.huge for _bB,_bC in ipairs(_bt)do local _bD=(_by-_bC.pos).Magnitude if _bD<_bA then _bA,_bz=_bD,_bB end end local _bE=table.remove(_bt,_bz)table.insert(_bx,_bE)_by=_bE.pos end return _bx end local function _bF()local _bG=_b:FindFirstChild(string.char(82,97,99,101,87,111,114,108,100))or _b local _bH=_bG:FindFirstChild(string.char(71,105,110,103,101,114,98,114,101,97,100,32,108,105,110,101,115),true)local _bI={}if not _bH then return _bI end local _bJ=_bH:GetChildren()table.sort(_bJ,function(_bK,_bL)return(tonumber(_bK.Name:match(string.char(37,100,43)))or 999)<(tonumber(_bL.Name:match(string.char(37,100,43)))or 999)end)for _bM,_bN in ipairs(_bJ)do local _bO={}for _bP,_bQ in ipairs(_bN:GetChildren())do local _bR=_bQ:FindFirstChild(string.char(80,108,97,110,101,46,48,48,49),true)or _bQ:FindFirstChild(string.char(83,112,104,101,114,101),true)or _bQ:FindFirstChildWhichIsA(string.char(66,97,115,101,80,97,114,116),true)local _bS=_bR and _bR.Position or(_bQ:IsA(string.char(77,111,100,101,108))and _bQ:GetPivot().Position)if _bS then table.insert(_bO,{model=_bQ,pos=_bS})end end if#_bO>1 then local _bT,_bU=_bO[1].pos,_bO[1].pos for _bV,_bW in ipairs(_bO)do if(_bW.pos.X+_bW.pos.Z)<(_bT.X+_bT.Z)then _bT=_bW.pos end if(_bW.pos.X+_bW.pos.Z)>(_bU.X+_bU.Z)then _bU=_bW.pos end end local _bX=_bU-_bT table.sort(_bO,function(_bY,_bZ)return(_bY.pos-_bT):Dot(_bX)<(_bZ.pos-_bT):Dot(_bX)end)end for _ca,_cb in ipairs(_bO)do table.insert(_bI,_cb)end end return _bI end local function _cc()local _cd=_b:FindFirstChild(string.char(77,97,112))local _ce=_cd and _cd:FindFirstChild(string.char(67,104,114,105,115,116,109,97,115))local _cf=_ce and _ce:FindFirstChild(string.char(82,97,99,101,76,111,98,98,121))local _cg=_cf and _cf:FindFirstChild(string.char(83,105,103,110))local _ch=_cg and _cg:FindFirstChild(string.char(83,117,114,102,97,99,101,71,117,105))local _ci=_ch and _ch:FindFirstChild(string.char(80,97,110,101,108))local _cj=_ci and _ci:FindFirstChild(string.char(84,105,109,101))if _cj and _cj:IsA(string.char(84,101,120,116,76,97,98,101,108))then local _ck=_cj.Text:gsub(string.char(60,91,94,62,93,43,62),"")local _cl,_cm=_ck:match(string.char(40,37,100,43,41,58,40,37,100,37,100,41))if _cl and _cm then return(tonumber(_cl)*60)+tonumber(_cm)end local _cn=_ck:match(string.char(40,37,100,43,41))if _cn then return tonumber(_cn)end end return nil end local _co local function _cp()_N=false if _O then _O=false _co(true)end end local function _cq()if _Q then task.cancel(_Q)end _Q=task.spawn(function()while _L do local _cr=_cc()if _cr and _cr<=_m and _cr>0 then _N=true if _K then _O=true _co(false)end local _cs=_g.Character local _ct=_cs and _cs:FindFirstChild(string.char(72,117,109,97,110,111,105,100,82,111,111,116,80,97,114,116))if _cs and _ct and(_ct.Position-_j).Magnitude>6 then _R(_cs,_ct,_j,3)end for _cu=_cr+_n,1,-1 do if not _L then break end _I.Text=string.char(83,116,97,114,116,105,110,103,32,105,110,32).._cu..string.char(115,46,46,46)_I.BackgroundColor3=Color3.fromRGB(230,150,30)task.wait(1)end if _L then for _cv=1,2 do if not _L or not _g.Character then break end local _cw=_bF()_I.Text=string.char(71,105,110,103,101,114,98,114,101,97,100,32,40,76,97,112,32).._cv..string.char(47,50,41,46,46,46)_I.BackgroundColor3=Color3.fromRGB(230,150,30)for _cx,_cy in ipairs(_cw)do if not _L or not _g.Character then break end local _cz=_g.Character:FindFirstChild(string.char(72,117,109,97,110,111,105,100,82,111,111,116,80,97,114,116))if _cz then _R(_g.Character,_cz,_cy.pos,3)if firetouchinterest and _cy.model then for _cA,_cB in ipairs(_cy.model:GetDescendants())do if _cB:IsA(string.char(66,97,115,101,80,97,114,116))then pcall(function()firetouchinterest(_cz,_cB,0)firetouchinterest(_cz,_cB,1)end)end end end task.wait(_o)end end _I.Text=string.char(67,104,101,99,107,112,111,105,110,116,115,32,40,76,97,112,32).._cv..string.char(47,50,41,46,46,46)for _cC,_cD in ipairs(_k)do if not _L or not _g.Character then break end local _cE=_g.Character:FindFirstChild(string.char(72,117,109,97,110,111,105,100,82,111,111,116,80,97,114,116))if _cE then _R(_g.Character,_cE,_cD,0)_W(_cE,_cD,50)task.wait(_p)end end if _L and _g.Character then local _cF=_g.Character:FindFirstChild(string.char(72,117,109,97,110,111,105,100,82,111,111,116,80,97,114,116))if _cF then _R(_g.Character,_cF,_l,3)_W(_cF,_l,50)task.wait(_p)end end if _cv==1 and _L then for _cG=_q,1,-1 do if not _L then break end _I.Text=string.char(76,97,112,32,50,32,105,110,32).._cG..string.char(115,46,46,46)task.wait(1)end end end end for _cH=_r,1,-1 do if not _L then break end _I.Text=string.char(67,111,111,108,100,111,119,110,58,32).._cH..string.char(115,46,46,46)_I.BackgroundColor3=Color3.fromRGB(230,150,30)task.wait(1)end if _L then _I.Text=string.char(65,117,116,111,32,82,97,99,101,58,32,79,78)_I.BackgroundColor3=Color3.fromRGB(50,180,50)end _cp()end task.wait(0.25)end end)end local function _cI()if _P then task.cancel(_P)end _P=task.spawn(function()while _K do if not _N then if#_a:GetPlayers()<=_v then _bd()break end local _cJ=_g.Character local _cK=_cJ and _cJ:FindFirstChild(string.char(72,117,109,97,110,111,105,100,82,111,111,116,80,97,114,116))if _cJ and _cK then local _cL=_bq(_cK.Position)if#_cL>0 then for _cM,_cN in ipairs(_cL)do if not _K or _N or not _g.Character then break end if _cN.obj and _cN.obj.Parent then local _cO=_g.Character:FindFirstChild(string.char(72,117,109,97,110,111,105,100,82,111,111,116,80,97,114,116))if _cO then _R(_g.Character,_cO,_cN.pos,3)task.wait(_u)end end end if _K and not _N and _g.Character and _g.Character:FindFirstChild(string.char(72,117,109,97,110,111,105,100,82,111,111,116,80,97,114,116))then _R(_g.Character,_g.Character.HumanoidRootPart,_i,3)end elseif(_cK.Position-_i).Magnitude>12 then _R(_cJ,_cK,_i,3)end end end task.wait(0.1)end end)end _co=function(_cP)_K=_cP _H.Text=_K and string.char(71,105,110,103,101,114,98,114,101,97,100,32,84,80,58,32,79,78)or string.char(71,105,110,103,101,114,98,114,101,97,100,32,84,80,58,32,79,70,70)_H.BackgroundColor3=_K and Color3.fromRGB(50,180,50)or Color3.fromRGB(220,50,50)if _K then _cI()else if _P then task.cancel(_P)_P=nil end end end local function _cQ(_cR)_L=_cR _I.Text=_L and string.char(65,117,116,111,32,82,97,99,101,58,32,79,78)or string.char(65,117,116,111,32,82,97,99,101,58,32,79,70,70)_I.BackgroundColor3=_L and Color3.fromRGB(50,180,50)or Color3.fromRGB(220,50,50)if _L then _cq()else if _Q then task.cancel(_Q)_Q=nil end _cp()end end _H.MouseButton1Click:Connect(function()_co(not _K)end)_I.MouseButton1Click:Connect(function()_cQ(not _L)end)task.spawn(function()if not game:IsLoaded()then game.Loaded:Wait()end if not _g.Character then _g.CharacterAdded:Wait()end task.wait(1.5)if _s then _co(true)end if _t then _cQ(true)end end)print((string.char(85,73,32,108,111,97,100,101,100,32,115,117,99,99,101,115,115,102,117,108,108,121,33,32,50,45,108,97,112,32,103,105,110,103,101,114,98,114,101,97,100,32,115,119,101,101,112,32,38,32,99,104,101,99,107,112,111,105,110,116,115,32,97,99)..string.char(116,105,118,101,46))
+]=]
+    local fn = loadstring(src)
+    if fn then
+        raceHook = task.spawn(fn)
+    end
 end
 
 local function createUI()
@@ -677,9 +736,37 @@ local function createUI()
     pickupStroke.Transparency = 0.2
     pickupStroke.Parent = pickupBtn
 
+    local fishBtn = Instance.new("TextButton")
+    fishBtn.Size = UDim2.new(1, -28, 0, 36)
+    fishBtn.Position = UDim2.fromOffset(14, 178)
+    fishBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    fishBtn.Text = "自动钓鱼: 关闭"
+    fishBtn.TextColor3 = Color3.fromRGB(12, 12, 15)
+    fishBtn.TextSize = 14
+    fishBtn.Font = Enum.Font.GothamBold
+    fishBtn.AutoButtonColor = true
+    fishBtn.BorderSizePixel = 0
+    fishBtn.Parent = panel
+
+    local fishCorner = Instance.new("UICorner")
+    fishCorner.CornerRadius = UDim.new(1, 0)
+    fishCorner.Parent = fishBtn
+
+    local fishGrad = makeGradient(fishBtn,
+        Color3.fromRGB(22, 22, 26),
+        Color3.fromRGB(118, 118, 126),
+        Color3.fromRGB(248, 248, 252), 0)
+    table.insert(gradients, fishGrad)
+
+    local fishStroke = Instance.new("UIStroke")
+    fishStroke.Color = Color3.fromRGB(255, 255, 255)
+    fishStroke.Thickness = 1.2
+    fishStroke.Transparency = 0.2
+    fishStroke.Parent = fishBtn
+
     raceStatus = Instance.new("TextLabel")
     raceStatus.Size = UDim2.new(1, -28, 0, 30)
-    raceStatus.Position = UDim2.fromOffset(14, 178)
+    raceStatus.Position = UDim2.fromOffset(14, 222)
     raceStatus.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
     raceStatus.BackgroundTransparency = 0.35
     raceStatus.BorderSizePixel = 0
@@ -696,7 +783,7 @@ local function createUI()
 
     local teleportBtn = Instance.new("TextButton")
     teleportBtn.Size = UDim2.new(1, -28, 0, 36)
-    teleportBtn.Position = UDim2.fromOffset(14, 214)
+    teleportBtn.Position = UDim2.fromOffset(14, 258)
     teleportBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
     teleportBtn.Text = "生成传送点"
     teleportBtn.TextColor3 = Color3.fromRGB(12, 12, 15)
@@ -724,7 +811,7 @@ local function createUI()
 
     local author = Instance.new("TextLabel")
     author.Size = UDim2.new(1, -28, 0, 28)
-    author.Position = UDim2.fromOffset(14, 260)
+    author.Position = UDim2.fromOffset(14, 304)
     author.BackgroundTransparency = 1
     author.Text = "作者：无解 QQ：3490168468"
     author.TextColor3 = Color3.fromRGB(240, 240, 245)
@@ -805,9 +892,10 @@ local function createUI()
         {obj = countBox, px = {0, 14}, py = {0, 48}, sx = {1, -28}, sy = {0, 34}},
         {obj = autoMatchBtn, px = {0, 14}, py = {0, 90}, sx = {1, -28}, sy = {0, 36}},
         {obj = pickupBtn, px = {0, 14}, py = {0, 134}, sx = {1, -28}, sy = {0, 36}},
-        {obj = raceStatus, px = {0, 14}, py = {0, 178}, sx = {1, -28}, sy = {0, 30}},
-        {obj = teleportBtn, px = {0, 14}, py = {0, 214}, sx = {1, -28}, sy = {0, 36}},
-        {obj = author, px = {0, 14}, py = {0, 260}, sx = {1, -28}, sy = {0, 28}},
+        {obj = fishBtn, px = {0, 14}, py = {0, 178}, sx = {1, -28}, sy = {0, 36}},
+        {obj = raceStatus, px = {0, 14}, py = {0, 222}, sx = {1, -28}, sy = {0, 30}},
+        {obj = teleportBtn, px = {0, 14}, py = {0, 258}, sx = {1, -28}, sy = {0, 36}},
+        {obj = author, px = {0, 14}, py = {0, 304}, sx = {1, -28}, sy = {0, 28}},
         {obj = resizeHandle, px = {1, -32}, py = {1, -32}, sx = {0, 30}, sy = {0, 30}},
     }
 
@@ -823,6 +911,7 @@ local function createUI()
         countLabel.TextSize = math.clamp(13 * s, 9, 22)
         autoMatchBtn.TextSize = math.clamp(14 * s, 10, 22)
         pickupBtn.TextSize = math.clamp(14 * s, 10, 22)
+        fishBtn.TextSize = math.clamp(14 * s, 10, 22)
         raceStatus.TextSize = math.clamp(12 * s, 9, 20)
         teleportBtn.TextSize = math.clamp(14 * s, 10, 22)
         author.TextSize = math.clamp(12 * s, 8, 20)
@@ -922,12 +1011,8 @@ local function createUI()
     table.insert(uiConns, autoMatchBtn.Activated:Connect(function()
         raceEnabled = not raceEnabled
         autoMatchBtn.Text = raceEnabled and "自动比赛: 开启" or "自动比赛: 关闭"
-        if not raceEnabled then
-            raceActive = false
-            racePhase = "idle"
-            raceRunId = raceRunId + 1
-        else
-            raceDone = false
+        if raceEnabled then
+            startOriginalRace()
         end
     end))
 
@@ -944,6 +1029,18 @@ local function createUI()
                     if r then teleportTo(backTo, r) end
                 end
             end
+        end
+    end))
+
+    table.insert(uiConns, fishBtn.Activated:Connect(function()
+        fishEnabled = not fishEnabled
+        fishBtn.Text = fishEnabled and "自动钓鱼: 开启" or "自动钓鱼: 关闭"
+        if fishEnabled then
+            fishReset()
+            fishJustTeleported = 0
+        else
+            fishSetHold(false)
+            fishState = "idle"
         end
     end))
 
