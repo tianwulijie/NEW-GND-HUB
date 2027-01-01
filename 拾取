@@ -1,0 +1,175 @@
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+
+local lp = Players.LocalPlayer
+local SINK_DEPTH = 2.6
+local state = {
+    autoEnabled = false,
+    currentTarget = nil,
+    wasPicking = false,
+    cookieCount = 0,
+    customTeleportPos = nil,
+    prePickupPos = nil,
+    lastChar = nil,
+    boundContainer = nil,
+}
+
+local function getRoot()
+    local char = lp.Character
+    if not char or not char.Parent then
+        local live = Workspace:FindFirstChild("Live")
+        if live then char = live:FindFirstChild(lp.Name) end
+    end
+    if not char then return nil, nil end
+    local hum = char:FindFirstChild("Humanoid") or char:FindFirstChildWhichIsA("Humanoid", true)
+    local root = char:FindFirstChild("HumanoidRootPart") or (hum and hum.RootPart) or char.PrimaryPart or char:FindFirstChildWhichIsA("BasePart", true)
+    return char, root
+end
+
+local function validPos(pos)
+    if not pos then return false end
+    if pos.X ~= pos.X or pos.Y ~= pos.Y or pos.Z ~= pos.Z then return false end
+    if pos.Y < -50 then return false end
+    if math.abs(pos.X) < 0.1 and math.abs(pos.Y) < 0.1 and math.abs(pos.Z) < 0.1 then return false end
+    return true
+end
+
+local function teleportTo(pos, root)
+    if not root or not pos or not validPos(pos) then return end
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    root.CFrame = CFrame.new(pos)
+end
+
+local function isValidCookie(c)
+    return c and c.Parent and c:IsA("BasePart") and c.Name:match("^Cookie") ~= nil and c.Transparency < 0.9 and validPos(c.Position)
+end
+
+local function resolveContainer()
+    local thrown = Workspace:FindFirstChild("Thrown")
+    if not thrown then return nil end
+    local gv = thrown:FindFirstChild("GingerbreadVisuals")
+    if gv then return gv end
+    for _, d in ipairs(thrown:GetChildren()) do
+        if d.Name:lower():find("gingerbread") then return d end
+    end
+    return thrown
+end
+
+local function sinkUnderGround(targetPos, char)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {char}
+    local hit = Workspace:Raycast(targetPos + Vector3.new(0, 20, 0), Vector3.new(0, -80, 0), params)
+    local groundY = hit and hit.Position.Y or targetPos.Y
+    return Vector3.new(targetPos.X, groundY - SINK_DEPTH, targetPos.Z)
+end
+
+local function scanCookies(root)
+    local container = state.boundContainer
+    if not container or not container.Parent then
+        container = resolveContainer()
+        state.boundContainer = container
+    end
+    if not container then return nil, 0 end
+    local myPos = root and root.Position or Vector3.zero
+    local best, bestDist = nil, math.huge
+    local count = 0
+    for _, c in ipairs(container:GetChildren()) do
+        if isValidCookie(c) then
+            count = count + 1
+            if root then
+                local d = (c.Position - myPos).Magnitude
+                if d < bestDist then best, bestDist = c, d end
+            end
+        end
+    end
+    if count == 0 then
+        local thrown = Workspace:FindFirstChild("Thrown")
+        if thrown then
+            for _, c in ipairs(thrown:GetDescendants()) do
+                if isValidCookie(c) then
+                    count = count + 1
+                    if root then
+                        local d = (c.Position - myPos).Magnitude
+                        if d < bestDist then best, bestDist = c, d end
+                    end
+                end
+            end
+        end
+    end
+    return best, count
+end
+
+local conn = nil
+local pickups = {}
+
+function pickups.setEnabled(on)
+    state.autoEnabled = on
+    if not on then
+        state.currentTarget = nil
+        if state.wasPicking then
+            state.wasPicking = false
+            local backTo = state.customTeleportPos or state.prePickupPos
+            if backTo and validPos(backTo) then
+                local _, r = getRoot()
+                if r then teleportTo(backTo, r) end
+            end
+        end
+    end
+end
+
+function pickups.getCount() return state.cookieCount end
+
+function pickups.setTeleportPos(pos)
+    state.customTeleportPos = pos
+end
+
+function pickups.start()
+    if conn then return end
+    conn = RunService.RenderStepped:Connect(function()
+        local char, root = getRoot()
+        if not char or not root then return end
+        if char ~= state.lastChar then
+            state.lastChar = char
+            state.wasPicking = false
+            state.prePickupPos = nil
+            state.currentTarget = nil
+        end
+        local nearest, count = scanCookies(root)
+        state.cookieCount = count
+        if state.autoEnabled then
+            if state.currentTarget and not isValidCookie(state.currentTarget) then
+                state.currentTarget = nil
+            end
+            if not state.currentTarget then state.currentTarget = nearest end
+            if state.currentTarget then
+                if not state.wasPicking then
+                    state.prePickupPos = root.Position
+                    state.wasPicking = true
+                end
+                local p = state.currentTarget.Position
+                if validPos(p) then
+                    local dest = sinkUnderGround(p, char)
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.AssemblyAngularVelocity = Vector3.zero
+                    root.CFrame = CFrame.new(dest)
+                end
+            else
+                if state.wasPicking and count == 0 then
+                    state.wasPicking = false
+                    local backTo = state.customTeleportPos or state.prePickupPos
+                    teleportTo(backTo, root)
+                end
+            end
+        end
+    end)
+end
+
+function pickups.stop()
+    if conn then conn:Disconnect() conn = nil end
+end
+
+pickups.start()
+return pickups
