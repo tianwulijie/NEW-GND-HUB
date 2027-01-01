@@ -1,0 +1,24 @@
+local Players = game:GetService("Players")
+local VirtualUser = game:GetService("VirtualUser")
+local lp = Players.LocalPlayer
+
+if getgenv then
+    if getgenv().KaneAntiAfk then pcall(function() getgenv().KaneAntiAfk:Disconnect() end) end
+    if getgenv().KaneAntiAfkLoop then pcall(function() task.cancel(getgenv().KaneAntiAfkLoop) end) end
+    getgenv().KaneAntiAfk = lp.Idled:Connect(function()
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new())
+        end)
+    end)
+    getgenv().KaneAntiAfkLoop = task.spawn(function()
+        while task.wait(240) do
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end
+    end)
+end
+
+return {}
