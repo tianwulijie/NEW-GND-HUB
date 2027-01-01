@@ -4,6 +4,16 @@ local lp = Players.LocalPlayer
 
 local LiquidGlass = loadstring(game:HttpGet("https://raw.githubusercontent.com/fischgesichtert/LiquidGlass/main/dist/LiquidGlass.lua"))()
 
+local lastToggleAt = 0
+local function safeToggle(fn)
+    return function(v)
+        local now = tick()
+        if now - lastToggleAt < 0.25 then return end
+        lastToggleAt = now
+        if fn then fn(v) end
+    end
+end
+
 return function(modules)
     local Pickup = modules and modules.pickups
     local Fishing = modules and modules.fishing
@@ -23,64 +33,64 @@ return function(modules)
     PickupSection:AddToggle({
         Title = "捡姜饼人",
         Default = false,
-        Callback = function(on)
+        Callback = safeToggle(function(on)
             if Pickup then Pickup.setEnabled(on) end
-        end,
+        end),
     })
     PickupSection:AddButton({
         Title = "生成传送点",
-        Callback = function()
+        Callback = safeToggle(function()
             local char = lp.Character
             local root = char and char:FindFirstChild("HumanoidRootPart")
             if Pickup and root then Pickup.setTeleportPos(root.Position) end
-        end,
+        end),
     })
 
     local FishSection = FishTab:AddSection("功能")
     FishSection:AddToggle({
         Title = "自动钓鱼",
         Default = false,
-        Callback = function(on)
+        Callback = safeToggle(function(on)
             if Fishing then
                 if on then Fishing.start() else Fishing.stop() end
             end
-        end,
+        end),
     })
-    FishSection:AddToggle({ Title = "自动提钩", Default = true, Callback = function(v) if Fishing then Fishing.set("AutoHook", v) end end })
-    FishSection:AddToggle({ Title = "自动收线", Default = true, Callback = function(v) if Fishing then Fishing.set("AutoReel", v) end end })
-    FishSection:AddToggle({ Title = "自动补抛", Default = true, Callback = function(v) if Fishing then Fishing.set("AutoRecast", v) end end })
-    FishSection:AddToggle({ Title = "快模式", Default = true, Callback = function(v) if Fishing then Fishing.set("FastMode", v) end end })
-    FishSection:AddToggle({ Title = "反威胁", Default = true, Callback = function(v) if Fishing then Fishing.set("AntiThreat", v) end end })
-    FishSection:AddToggle({ Title = "防击退", Default = true, Callback = function(v) if Fishing then Fishing.set("AntiKnockback", v) end end })
-    FishSection:AddSlider({ Title = "提钩延迟", Min = 0, Max = 0.2, Default = 0.01, Callback = function(v) if Fishing then Fishing.set("HookDelay", v) end end })
-    FishSection:AddSlider({ Title = "补抛延迟", Min = 0.2, Max = 3, Default = 0.85, Callback = function(v) if Fishing then Fishing.set("RecastDelay", v) end end })
-    FishSection:AddSlider({ Title = "威胁半径", Min = 5, Max = 60, Default = 20, Callback = function(v) if Fishing then Fishing.set("ThreatRadius", v) end end })
+    FishSection:AddToggle({ Title = "自动提钩", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AutoHook", v) end end) })
+    FishSection:AddToggle({ Title = "自动收线", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AutoReel", v) end end) })
+    FishSection:AddToggle({ Title = "自动补抛", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AutoRecast", v) end end) })
+    FishSection:AddToggle({ Title = "快模式", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("FastMode", v) end end) })
+    FishSection:AddToggle({ Title = "反威胁", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AntiThreat", v) end end) })
+    FishSection:AddToggle({ Title = "防击退", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AntiKnockback", v) end end) })
+    FishSection:AddSlider({ Title = "提钩延迟", Min = 0, Max = 0.2, Default = 0.01, Callback = safeToggle(function(v) if Fishing then Fishing.set("HookDelay", v) end end) })
+    FishSection:AddSlider({ Title = "补抛延迟", Min = 0.2, Max = 3, Default = 0.85, Callback = safeToggle(function(v) if Fishing then Fishing.set("RecastDelay", v) end end) })
+    FishSection:AddSlider({ Title = "威胁半径", Min = 5, Max = 60, Default = 20, Callback = safeToggle(function(v) if Fishing then Fishing.set("ThreatRadius", v) end end) })
     FishSection:AddDropdown({
         Title = "隐蔽模式",
         Options = { "Underground", "Shore", "Off" },
         Default = "Underground",
-        Callback = function(v) if Fishing then Fishing.set("StealthMode", v) end end,
+        Callback = safeToggle(function(v) if Fishing then Fishing.set("StealthMode", v) end end),
     })
 
     local M1Section = FishTab:AddSection("M1 修正")
     M1Section:AddToggle({
         Title = "启用 M1 修正",
         Default = true,
-        Callback = function(v) if Fishing then Fishing.set("M1FixDelay", v and 5 or math.huge) end end,
+        Callback = safeToggle(function(v) if Fishing then Fishing.set("M1FixDelay", v and 5 or math.huge) end end),
     })
     M1Section:AddSlider({
         Title = "M1 冷却",
         Min = 1, Max = 30, Default = 6,
-        Callback = function(v) if Fishing then Fishing.set("M1FixCooldown", v) end end,
+        Callback = safeToggle(function(v) if Fishing then Fishing.set("M1FixCooldown", v) end end),
     })
 
     local RaceSection = RaceTab:AddSection("功能")
     RaceSection:AddToggle({
         Title = "自动比赛",
         Default = false,
-        Callback = function(on)
+        Callback = safeToggle(function(on)
             if Race then Race.setEnabled(on) end
-        end,
+        end),
     })
     local RaceStatus = RaceSection:AddLabel("比赛状态: 已关闭")
 
@@ -88,5 +98,24 @@ return function(modules)
         if RaceStatus and RaceStatus.SetText and Race and Race.getStatus then
             RaceStatus:SetText("比赛状态: " .. Race.getStatus())
         end
+    end)
+
+    task.defer(function()
+        local gui = game:GetService("CoreGui"):FindFirstChild("LiquidGlass")
+            or lp.PlayerGui:FindFirstChild("LiquidGlass")
+        if not gui then return end
+        local function constrainButtons()
+            for _, obj in ipairs(gui:GetDescendants()) do
+                if obj:IsA("TextButton") or obj:IsA("ImageButton") then
+                    local size = obj.Size
+                    local yOffset = size.Y.Offset
+                    if yOffset > 34 then
+                        obj.Size = UDim2.new(size.X.Scale, size.X.Offset, 0, 34)
+                    end
+                end
+            end
+        end
+        constrainButtons()
+        task.delay(0.5, constrainButtons)
     end)
 end
