@@ -3,7 +3,6 @@ local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local VirtualUser = game:GetService("VirtualUser")
 
 local lp = Players.LocalPlayer
 
@@ -615,29 +614,37 @@ local function fishStepAntiSkill()
 end
 
 local function fishDoSingleM1()
-    local character = lp.Character
-    local comm = character and character:FindFirstChild("Communicate")
-    if comm and comm:IsA("RemoteEvent") then
-        pcall(function()
-            comm:FireServer({ Goal = "LeftClick" })
-        end)
-        task.delay(0.08, function()
-            if comm.Parent then
-                pcall(function()
-                    comm:FireServer({ Goal = "LeftClickRelease" })
-                end)
-            end
-        end)
+    local live = Workspace:FindFirstChild("Live")
+    local target = live and live:FindFirstChild(lp.Name)
+    local comm = target and target:FindFirstChild("Communicate")
+    if not comm or not comm:IsA("RemoteEvent") then
+        local char = lp.Character
+        comm = char and char:FindFirstChild("Communicate")
+    end
+    if not comm then
+        warn("[AutoFish] 找不到 Communicate RemoteEvent")
         return
     end
+    local mousePos = CFrame.new(315.761841, 438.6698, 126.20163, -0.623613656, 0.0265524238, -0.78128171, -1.86264515e-09, 0.999423027, 0.0339661166, 0.781732738, 0.0211817361, -0.623253822)
     pcall(function()
-        VirtualUser:CaptureController()
-        VirtualUser:ClickButton1(Vector2.new(0, 0))
+        comm:FireServer({
+            MousePos = mousePos,
+            Mobile = true,
+            Goal = "LeftClick",
+            Tick = 1
+        })
     end)
     task.delay(0.08, function()
-        pcall(function()
-            VirtualUser:ClickButton1(Vector2.new(0, 0))
-        end)
+        if comm.Parent then
+            pcall(function()
+                comm:FireServer({
+                    MousePos = mousePos,
+                    Mobile = true,
+                    Goal = "LeftClickRelease",
+                    Tick = 1
+                })
+            end)
+        end
     end)
 end
 
@@ -747,4 +754,5 @@ return {
     stop = fishStop,
     set = function(key, value) FISH_CFG[key] = value end,
     get = function(key) return FISH_CFG[key] end,
+    m1 = fishDoSingleM1,
 }
