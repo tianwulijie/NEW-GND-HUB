@@ -4,31 +4,10 @@ local lp = Players.LocalPlayer
 
 local LiquidGlass = loadstring(game:HttpGet("https://raw.githubusercontent.com/fischgesichtert/LiquidGlass/main/dist/LiquidGlass.lua"))()
 
-local function readRaceButtonText()
-    local roots = {}
-    local ok, core = pcall(function() return game:GetService("CoreGui") end)
-    if ok and core then table.insert(roots, core) end
-    if lp.PlayerGui then table.insert(roots, lp.PlayerGui) end
-    for _, root in ipairs(roots) do
-        local ui = root:FindFirstChild("GingerbreadDropUI")
-        if ui then
-            local frame = ui:FindFirstChildWhichIsA("Frame", true)
-            if frame then
-                for _, c in ipairs(frame:GetChildren()) do
-                    if c:IsA("TextButton") and c.Text and (c.Text:find("Auto Race") or c.Text:find("Starting") or c.Text:find("Gingerbread (") or c.Text:find("Checkpoints") or c.Text:find("Lap 2") or c.Text:find("Cooldown") or c.Text:find("Server Hopping")) then
-                        return c.Text
-                    end
-                end
-            end
-        end
-    end
-    return nil
-end
-
 return function(modules)
-    local Pickup = modules.pickups
-    local Fishing = modules.fishing
-    local Race = modules.race
+    local Pickup = modules and modules.pickups
+    local Fishing = modules and modules.fishing
+    local Race = modules and modules.race
 
     local Window = LiquidGlass:CreateWindow({
         Title = "姜饼拾取",
@@ -44,7 +23,9 @@ return function(modules)
     PickupSection:AddToggle({
         Title = "捡姜饼人",
         Default = false,
-        Callback = function(on) if Pickup then Pickup.setEnabled(on) end end,
+        Callback = function(on)
+            if Pickup then Pickup.setEnabled(on) end
+        end,
     })
     PickupSection:AddButton({
         Title = "生成传送点",
@@ -97,12 +78,14 @@ return function(modules)
     RaceSection:AddToggle({
         Title = "自动比赛",
         Default = false,
-        Callback = function(on) if Race then Race.setEnabled(on) end end,
+        Callback = function(on)
+            if Race then Race.setEnabled(on) end
+        end,
     })
     local RaceStatus = RaceSection:AddLabel("比赛状态: 已关闭")
 
     RunService.RenderStepped:Connect(function()
-        if RaceStatus and RaceStatus.SetText and Race then
+        if RaceStatus and RaceStatus.SetText and Race and Race.getStatus then
             RaceStatus:SetText("比赛状态: " .. Race.getStatus())
         end
     end)
