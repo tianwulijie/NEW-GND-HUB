@@ -33,14 +33,33 @@ return function(modules)
 
     if Follow then
         local LockSection = FollowTab:AddSection("锁人")
+
+        local function currentNames()
+            local list = {}
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= lp then table.insert(list, p.Name) end
+            end
+            return list
+        end
+
+        local playerDropdown
+        playerDropdown = LockSection:AddDropdown({
+            Title = "选择玩家",
+            Options = currentNames(),
+            Default = nil,
+            Callback = safeToggle(function(v)
+                if Follow.lock then Follow.lock(v) end
+            end),
+        })
+
         local targetText = ""
         LockSection:AddInput({
-            Title = "目标名",
+            Title = "手动输入",
             Placeholder = "玩家名",
             Callback = safeToggle(function(v) targetText = v end),
         })
         LockSection:AddButton({
-            Title = "锁定目标",
+            Title = "锁定输入目标",
             Callback = safeToggle(function()
                 if Follow.lock then Follow.lock(targetText) end
             end),
@@ -58,6 +77,21 @@ return function(modules)
                 if Follow.set then Follow.set("sync", on) end
             end),
         })
+
+        Players.PlayerAdded:Connect(function()
+            task.defer(function()
+                if playerDropdown and playerDropdown.SetOptions then
+                    playerDropdown:SetOptions(currentNames())
+                end
+            end)
+        end)
+        Players.PlayerRemoving:Connect(function()
+            task.defer(function()
+                if playerDropdown and playerDropdown.SetOptions then
+                    playerDropdown:SetOptions(currentNames())
+                end
+            end)
+        end)
 
         local HideSection = FollowTab:AddSection("隐身")
         HideSection:AddToggle({
