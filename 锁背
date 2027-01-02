@@ -56,8 +56,8 @@ local function useSync()
     return syncSupported and not syncFailed and cfg.sync
 end
 
-local running = true
 local Active = false
+local pending = false
 local Target = nil
 local Primary = nil
 local expectedTarget = nil
@@ -81,14 +81,6 @@ local function zeroVelocity(root)
     root.AssemblyAngularVelocity = Vector3.zero
 end
 
-local function facing(position, lookTarget)
-    local flat = Vector3.new(lookTarget.X, position.Y, lookTarget.Z)
-    if (flat - position).Magnitude < 0.001 then
-        return CFrame.new(position)
-    end
-    return CFrame.lookAt(position, flat)
-end
-
 local function isAlive(p)
     if not p then return false end
     local ok, result = pcall(function()
@@ -99,11 +91,6 @@ local function isAlive(p)
         return hum ~= nil and hum.Health > 0 and hum:GetState() ~= Enum.HumanoidStateType.Dead
     end)
     return ok and result == true
-end
-
-local function getHealth(p)
-    local hum = p and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
-    return hum and hum.Health or math.huge
 end
 
 local function findPlayer(query)
@@ -126,92 +113,6 @@ local function findPlayer(query)
         end
     end
     return exact or prefix or partial
-end
-
-local voidCache = setmetatable({}, {__mode = "k"})
-local function inVoid(root)
-    if not cfg.antivoid or not root then return false end
-    local pos = root.Position
-    if pos.Y ~= pos.Y or pos.Y >= HARD_VOID_Y then return false end
-    local now = tick()
-    local c = voidCache[root]
-    if c and now - c.t < 0.25 then return c.v end
-    local v = false
-    if root.AssemblyLinearVelocity.Y < -25 then
-        v = not groundBelow(pos, root.Parent)
-    end
-    voidCache[root] = {t = now, v = v}
-    return v
-end
-
-local function getLiving()
-    local list = {}
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= localplayer and isAlive(p) and not inVoid(getRoot(p.Character)) then
-            table.insert(list, p)
-        end
-    end
-    return list
-end
-
-local function getCandidates()
-    if next(selected) then
-        local pool = {}
-        for p in pairs(selected) do
-            if typeof(p) == "Instance" and p:IsA("Player") and p ~= localplayer and isAlive(p) and not inVoid(getRoot(p.Character)) then
-                table.insert(pool, p)
-            end
-        end
-        if #pool > 0 then return pool end
-    end
-    return getLiving()
-end
-
-local function pickWeakest(list)
-    local best = list[1]
-    local bestHealth = getHealth(best)
-    for i = 2, #list do
-        local health = getHealth(list[i])
-        if health < bestHealth then
-            bestHealth = health
-            best = list[i]
-        end
-    end
-    return best
-end
-
-local function pickRandom(list, exclude)
-    if #list == 1 then return list[1] end
-    local pick
-    local tries = 0
-    repeat
-        pick = list[math.random(1, #list)]
-        tries = tries + 1
-    until pick ~= exclude or tries > 20
-    return pick
-end
-
-local function isTargetValid()
-    if not Target then return false end
-    if not isAlive(Target) then return false end
-    local troot = getRoot(Target.Character)
-    if not troot then return false end
-    return not inVoid(troot)
-end
-
-local function acquireTarget(force)
-    if not force and isTargetValid() then return Target end
-    local candidates = getCandidates()
-    if #candidates == 0 then
-        Target = nil
-        return nil
-    end
-    if cfg.pick == "weakest" then
-        Target = pickWeakest(candidates)
-    else
-        Target = pickRandom(candidates, Target)
-    end
-    return Target
 end
 
 local function getTargetRoot()
@@ -355,11 +256,25 @@ local function releasePlatform()
 end
 
 local function applyFollow(fromHeartbeat)
-    if not Active and not cfg.hidden and not dropping and not repActive then return end
+    if not Active and not cfg.hidden and not dropping and not repActive and not pending then return end
     local char = localplayer.Character
     local root = getRoot(char)
     local hum = getHumanoid(char)
     if not root or not hum or hum.Health <= 0 then return end
+
+    if pending then
+        unpark(root)
+        local troot = getTargetRoot()
+        if troot then
+            pending = false
+            root.CFrame = computeCFrame(troot)
+            zeroVelocity(root)
+        else
+            root.CFrame = CFrame.new(0, 50, 0)
+            zeroVelocity(root)
+        end
+        return
+    end
 
     if dropping then
         unpark(root)
@@ -382,7 +297,6 @@ local function applyFollow(fromHeartbeat)
     end
 
     local troot = Active and getTargetRoot()
-    if troot and inVoid(troot) then troot = nil end
     if not troot then
         unpark(root)
         releasePlatform()
@@ -576,7 +490,7 @@ local function voidWatch(dt)
     local root = getRoot(char)
     local hum = getHumanoid(char)
     if not root or not hum or hum.Health <= 0 or not cfg.antivoid
-        or cfg.hidden or avoiding or dropping or repActive then
+        or cfg.hidden or avoiding or dropping or repActive or pending then
         setVoidActive(false, hum)
         return
     end
@@ -626,12 +540,19 @@ track(RunService.Heartbeat:Connect(function() applyFollow(true) end))
 track(RunService.Heartbeat:Connect(rescue))
 track(RunService.Heartbeat:Connect(updateGuards))
 track(RunService.Heartbeat:Connect(voidWatch))
+track(RunService.Heartbeat:Connect(function()
+    local ok, value = pcall(function()
+        return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+    end)
+    if ok and type(value) == "number" then currentPing = math.floor(value) end
+end))
 
 local mod = {}
 
 function mod.toggle(state, name)
     if not state then
         Active = false
+        pending = false
         Target = nil
         avoiding = false
         unpark(getRoot(localplayer.Character))
@@ -647,9 +568,51 @@ function mod.toggle(state, name)
     Target = p
     Primary = p
     expectedTarget = p
-    Active = true
     followStart = tick()
-    applyFollow(true)
+    local troot = getTargetRoot()
+    if troot then
+        pending = false
+        Active = true
+        local root = getRoot(localplayer.Character)
+        if root then
+            root.CFrame = computeCFrame(troot)
+            zeroVelocity(root)
+        end
+        applyFollow(true)
+    else
+        pending = true
+        Active = true
+        task.spawn(function()
+            for _ = 1, 200 do
+                if Target ~= p then return end
+                if getTargetRoot() then
+                    pending = false
+                    local root = getRoot(localplayer.Character)
+                    if root then
+                        root.CFrame = computeCFrame(getTargetRoot())
+                        zeroVelocity(root)
+                    end
+                    applyFollow(true)
+                    return
+                end
+                task.wait(0.05)
+            end
+        end)
+        track(p.CharacterAdded:Connect(function()
+            if Target == p then
+                task.wait(0.1)
+                if Target == p and getTargetRoot() then
+                    pending = false
+                    local root = getRoot(localplayer.Character)
+                    if root then
+                        root.CFrame = computeCFrame(getTargetRoot())
+                        zeroVelocity(root)
+                    end
+                    applyFollow(true)
+                end
+            end
+        end))
+    end
     return true
 end
 
