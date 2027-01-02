@@ -39,16 +39,16 @@ return function(modules)
             for _, p in ipairs(Players:GetPlayers()) do
                 if p ~= lp then table.insert(list, p.Name) end
             end
+            if #list == 0 then list = { "无玩家" } end
             return list
         end
 
-        local playerDropdown
-        playerDropdown = LockSection:AddDropdown({
+        LockSection:AddDropdown({
             Title = "选择玩家",
             Options = currentNames(),
-            Default = nil,
+            Default = currentNames()[1],
             Callback = safeToggle(function(v)
-                if Follow.lock then Follow.lock(v) end
+                if v and v ~= "无玩家" and Follow.lock then Follow.lock(v) end
             end),
         })
 
@@ -77,21 +77,6 @@ return function(modules)
                 if Follow.set then Follow.set("sync", on) end
             end),
         })
-
-        Players.PlayerAdded:Connect(function()
-            task.defer(function()
-                if playerDropdown and playerDropdown.SetOptions then
-                    playerDropdown:SetOptions(currentNames())
-                end
-            end)
-        end)
-        Players.PlayerRemoving:Connect(function()
-            task.defer(function()
-                if playerDropdown and playerDropdown.SetOptions then
-                    playerDropdown:SetOptions(currentNames())
-                end
-            end)
-        end)
 
         local HideSection = FollowTab:AddSection("隐身")
         HideSection:AddToggle({
