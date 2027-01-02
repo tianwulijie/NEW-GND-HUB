@@ -1,3 +1,4 @@
+-- 完全开源免费作者：无解/Lain QQ：3490168468 想看源码直接看就行 仅供学习不建议收费
 local base = "https://raw.githubusercontent.com/tianwulijie/NEW-GND-HUB/main/"
 local modules = {}
 
