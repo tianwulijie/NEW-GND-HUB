@@ -6,15 +6,36 @@ local files = {
     { key = "pickups", file = "%E6%8B%BE%E5%8F%96" },
     { key = "fishing", file = "%E9%92%93%E9%B1%BC" },
     { key = "race", file = "%E6%AF%94%E8%B5%9B" },
-    { key = "follow", file = "%E9%94%81%E8%83%8C" },
 }
 
 for _, f in ipairs(files) do
     local ok, fn = pcall(function()
         return loadstring(game:HttpGet(base .. f.file))()
     end)
-    if ok and fn then modules[f.key] = fn else warn("加载失败: " .. f.file) end
+    if ok and type(fn) == "function" then
+        modules[f.key] = fn
+    else
+        warn("加载失败: " .. f.key .. " | " .. tostring(fn))
+    end
 end
+
+pcall(function()
+    local src = game:HttpGet(base .. "%E9%94%81%E8%83%8C")
+    print("锁背 长度:", #src)
+    local loader, loadErr = loadstring(src)
+    if not loader then
+        warn("锁背 loadstring 失败: " .. tostring(loadErr))
+        return
+    end
+    local ok, mod = pcall(loader)
+    print("锁背 执行 ok:", ok, "返回类型:", type(mod))
+    if ok and type(mod) == "table" then
+        modules.follow = mod
+        print("锁背 成功, lock:", type(mod.lock), "unlock:", type(mod.unlock), "hide:", type(mod.hide), "set:", type(mod.set))
+    else
+        print("锁背 错误详情:", ok, mod)
+    end
+end)
 
 local ui = loadstring(game:HttpGet(base .. "%E7%95%8C%E9%9D%A2"))()
 ui(modules)
