@@ -1,3 +1,4 @@
+
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local lp = Players.LocalPlayer
@@ -14,187 +15,200 @@ local function safeToggle(fn)
     end
 end
 
+local function safeCall(fn)
+    local ok, a, b = pcall(fn)
+    if not ok then
+        warn("UI error: " .. tostring(a))
+        return nil
+    end
+    return a, b
+end
+
 return function(modules)
     local Pickup = modules and modules.pickups
     local Fishing = modules and modules.fishing
     local Race = modules and modules.race
     local Follow = modules and modules.follow
 
-    local Window = LiquidGlass:CreateWindow({
-        Title = "姜饼拾取",
-        Subtitle = "v1.0",
-        Icon = "bolt",
-    })
+    local Window = safeCall(function()
+        return LiquidGlass:CreateWindow({
+            Title = "姜饼拾取",
+            Subtitle = "v1.0",
+            Icon = "bolt",
+        })
+    end)
+    if not Window then return end
 
-    local FollowTab = Window:AddTab({ Title = "隐身锁人", Icon = "user" })
-    local PickupTab = Window:AddTab({ Title = "拾取", Icon = "star" })
-    local FishTab = Window:AddTab({ Title = "钓鱼", Icon = "list" })
-    local RaceTab = Window:AddTab({ Title = "比赛", Icon = "flag" })
+    local FollowTab = safeCall(function() return Window:AddTab({ Title = "隐身锁人", Icon = "user" }) end)
+    local PickupTab = safeCall(function() return Window:AddTab({ Title = "拾取", Icon = "bolt" }) end)
+    local FishTab = safeCall(function() return Window:AddTab({ Title = "钓鱼", Icon = "bolt" }) end)
+    local RaceTab = safeCall(function() return Window:AddTab({ Title = "比赛", Icon = "flag" }) end)
 
-    if Follow then
-        local LockSection = FollowTab:AddSection("锁人")
+    if Follow and FollowTab then
+        safeCall(function()
+            local LockSection = FollowTab:AddSection("锁人")
 
-        local function currentNames()
-            local list = {}
-            for _, p in ipairs(Players:GetPlayers()) do
-                if p ~= lp then table.insert(list, p.Name) end
+            local function currentNames()
+                local list = {}
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= lp then table.insert(list, p.Name) end
+                end
+                if #list == 0 then list = { "无玩家" } end
+                return list
             end
-            if #list == 0 then list = { "无玩家" } end
-            return list
-        end
 
-        LockSection:AddDropdown({
-            Title = "选择玩家",
-            Options = currentNames(),
-            Default = currentNames()[1],
-            Callback = safeToggle(function(v)
-                if v and v ~= "无玩家" and Follow.lock then Follow.lock(v) end
-            end),
-        })
+            local names = currentNames()
+            LockSection:AddDropdown({
+                Title = "选择玩家",
+                Options = names,
+                Default = names[1],
+                Callback = safeToggle(function(v)
+                    if v and v ~= "无玩家" and Follow.lock then Follow.lock(v) end
+                end),
+            })
 
-        local targetText = ""
-        LockSection:AddInput({
-            Title = "手动输入",
-            Placeholder = "玩家名",
-            Callback = safeToggle(function(v) targetText = v end),
-        })
-        LockSection:AddButton({
-            Title = "锁定输入目标",
-            Callback = safeToggle(function()
-                if Follow.lock then Follow.lock(targetText) end
-            end),
-        })
-        LockSection:AddButton({
-            Title = "解锁",
-            Callback = safeToggle(function()
-                if Follow.unlock then Follow.unlock() end
-            end),
-        })
-        LockSection:AddToggle({
-            Title = "同步锁人",
-            Default = true,
-            Callback = safeToggle(function(on)
-                if Follow.set then Follow.set("sync", on) end
-            end),
-        })
+            local targetText = ""
+            LockSection:AddInput({
+                Title = "手动输入",
+                Placeholder = "玩家名",
+                Callback = safeToggle(function(v) targetText = v end),
+            })
+            LockSection:AddButton({
+                Title = "锁定输入目标",
+                Callback = safeToggle(function()
+                    if Follow.lock then Follow.lock(targetText) end
+                end),
+            })
+            LockSection:AddButton({
+                Title = "解锁",
+                Callback = safeToggle(function()
+                    if Follow.unlock then Follow.unlock() end
+                end),
+            })
+            LockSection:AddToggle({
+                Title = "同步锁人",
+                Default = true,
+                Callback = safeToggle(function(on)
+                    if Follow.set then Follow.set("sync", on) end
+                end),
+            })
 
-        local HideSection = FollowTab:AddSection("隐身")
-        HideSection:AddToggle({
-            Title = "隐身",
-            Default = false,
-            Callback = safeToggle(function(on)
-                if Follow.hide then Follow.hide(on) end
-            end),
-        })
+            local HideSection = FollowTab:AddSection("隐身")
+            HideSection:AddToggle({
+                Title = "隐身",
+                Default = false,
+                Callback = safeToggle(function(on)
+                    if Follow.hide then Follow.hide(on) end
+                end),
+            })
 
-        local PosSection = FollowTab:AddSection("站位")
-        PosSection:AddSlider({
-            Title = "距离",
-            Min = 1, Max = 20, Default = 4.5,
-            Callback = safeToggle(function(v)
-                if Follow.set then Follow.set("distance", v) end
-            end),
-        })
-        PosSection:AddSlider({
-            Title = "高度",
-            Min = -10, Max = 10, Default = 0,
-            Callback = safeToggle(function(v)
-                if Follow.set then Follow.set("height", v) end
-            end),
-        })
-        PosSection:AddDropdown({
-            Title = "模式",
-            Options = { "behind", "front", "up", "down", "mimic" },
-            Default = "behind",
-            Callback = safeToggle(function(v)
-                if Follow.set then Follow.set("mode", v) end
-            end),
-        })
+            local PosSection = FollowTab:AddSection("站位")
+            PosSection:AddSlider({
+                Title = "距离",
+                Min = 1, Max = 20, Default = 4.5,
+                Callback = safeToggle(function(v)
+                    if Follow.set then Follow.set("distance", v) end
+                end),
+            })
+            PosSection:AddSlider({
+                Title = "高度",
+                Min = -10, Max = 10, Default = 0,
+                Callback = safeToggle(function(v)
+                    if Follow.set then Follow.set("height", v) end
+                end),
+            })
+            PosSection:AddDropdown({
+                Title = "模式",
+                Options = { "behind", "front", "up", "down", "mimic" },
+                Default = "behind",
+                Callback = safeToggle(function(v)
+                    if Follow.set then Follow.set("mode", v) end
+                end),
+            })
+        end)
     end
 
-    local PickupSection = PickupTab:AddSection("功能")
-    PickupSection:AddToggle({
-        Title = "捡姜饼人",
-        Default = false,
-        Callback = safeToggle(function(on)
-            if Pickup then Pickup.setEnabled(on) end
-        end),
-    })
+    if PickupTab then
+        safeCall(function()
+            local PickupSection = PickupTab:AddSection("功能")
+            PickupSection:AddToggle({
+                Title = "捡姜饼人",
+                Default = false,
+                Callback = safeToggle(function(on)
+                    if Pickup then Pickup.setEnabled(on) end
+                end),
+            })
 
-    local tpSet = false
-    PickupSection:AddButton({
-        Title = "传送点",
-        Callback = safeToggle(function()
-            if not tpSet then
-                local char = lp.Character
-                local root = char and char:FindFirstChild("HumanoidRootPart")
-                if Pickup and root then
-                    Pickup.setTeleportPos(root.Position)
-                    tpSet = true
-                    Window:Notify({ Title = "传送点", Content = "已生成" })
-                end
-            else
-                if Pickup and Pickup.clearTeleportPos then Pickup.clearTeleportPos() end
-                tpSet = false
-                Window:Notify({ Title = "传送点", Content = "已清除" })
-            end
-        end),
-    })
+            local tpSet = false
+            PickupSection:AddButton({
+                Title = "传送点",
+                Callback = safeToggle(function()
+                    if not tpSet then
+                        local char = lp.Character
+                        local root = char and char:FindFirstChild("HumanoidRootPart")
+                        if Pickup and root then
+                            Pickup.setTeleportPos(root.Position)
+                            tpSet = true
+                            Window:Notify({ Title = "传送点", Content = "已生成" })
+                        end
+                    else
+                        if Pickup and Pickup.clearTeleportPos then Pickup.clearTeleportPos() end
+                        tpSet = false
+                        Window:Notify({ Title = "传送点", Content = "已清除" })
+                    end
+                end),
+            })
+        end)
+    end
 
-    local FishSection = FishTab:AddSection("功能")
-    FishSection:AddToggle({
-        Title = "自动钓鱼",
-        Default = false,
-        Callback = safeToggle(function(on)
-            if Fishing then
-                if on then Fishing.start() else Fishing.stop() end
-            end
-        end),
-    })
-    FishSection:AddButton({
-        Title = "测试m1按键",
-        Callback = safeToggle(function()
-            if Fishing and Fishing.m1 then
-                Fishing.m1()
-            end
-        end),
-    })
-    FishSection:AddToggle({ Title = "自动提钩", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AutoHook", v) end end) })
-    FishSection:AddToggle({ Title = "自动收线", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AutoReel", v) end end) })
-    FishSection:AddToggle({ Title = "自动补抛", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AutoRecast", v) end end) })
-    FishSection:AddToggle({ Title = "快模式", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("FastMode", v) end end) })
-    FishSection:AddToggle({ Title = "反威胁", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AntiThreat", v) end end) })
-    FishSection:AddToggle({ Title = "防击退", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AntiKnockback", v) end end) })
-    FishSection:AddSlider({ Title = "提钩延迟", Min = 0, Max = 0.2, Default = 0.01, Callback = safeToggle(function(v) if Fishing then Fishing.set("HookDelay", v) end end) })
-    FishSection:AddSlider({ Title = "补抛延迟", Min = 0.2, Max = 3, Default = 0.85, Callback = safeToggle(function(v) if Fishing then Fishing.set("RecastDelay", v) end end) })
-    FishSection:AddSlider({ Title = "威胁半径", Min = 5, Max = 60, Default = 20, Callback = safeToggle(function(v) if Fishing then Fishing.set("ThreatRadius", v) end end) })
-    FishSection:AddDropdown({
-        Title = "隐蔽模式",
-        Options = { "Underground", "Shore", "Off" },
-        Default = "Underground",
-        Callback = safeToggle(function(v) if Fishing then Fishing.set("StealthMode", v) end end),
-    })
+    if FishTab then
+        safeCall(function()
+            local FishSection = FishTab:AddSection("功能")
+            FishSection:AddToggle({
+                Title = "自动钓鱼",
+                Default = false,
+                Callback = safeToggle(function(on)
+                    if Fishing then
+                        if on then Fishing.start() else Fishing.stop() end
+                    end
+                end),
+            })
+            FishSection:AddButton({
+                Title = "测试m1按键",
+                Callback = safeToggle(function()
+                    if Fishing and Fishing.m1 then Fishing.m1() end
+                end),
+            })
+            FishSection:AddToggle({ Title = "自动提钩", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AutoHook", v) end end) })
+            FishSection:AddToggle({ Title = "自动收线", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AutoReel", v) end end) })
+            FishSection:AddToggle({ Title = "自动补抛", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AutoRecast", v) end end) })
+            FishSection:AddToggle({ Title = "快模式", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("FastMode", v) end end) })
+            FishSection:AddToggle({ Title = "反威胁", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AntiThreat", v) end end) })
+            FishSection:AddToggle({ Title = "防击退", Default = true, Callback = safeToggle(function(v) if Fishing then Fishing.set("AntiKnockback", v) end end) })
+            FishSection:AddSlider({ Title = "提钩延迟", Min = 0, Max = 0.2, Default = 0.01, Callback = safeToggle(function(v) if Fishing then Fishing.set("HookDelay", v) end end) })
+            FishSection:AddSlider({ Title = "补抛延迟", Min = 0.2, Max = 3, Default = 0.85, Callback = safeToggle(function(v) if Fishing then Fishing.set("RecastDelay", v) end end) })
+            FishSection:AddSlider({ Title = "威胁半径", Min = 5, Max = 60, Default = 20, Callback = safeToggle(function(v) if Fishing then Fishing.set("ThreatRadius", v) end end) })
+            FishSection:AddDropdown({
+                Title = "隐蔽模式",
+                Options = { "Underground", "Shore", "Off" },
+                Default = "Underground",
+                Callback = safeToggle(function(v) if Fishing then Fishing.set("StealthMode", v) end end),
+            })
+        end)
+    end
 
-    local M1Section = FishTab:AddSection("M1 修正")
-    M1Section:AddToggle({
-        Title = "启用 M1 修正",
-        Default = true,
-        Callback = safeToggle(function(v) if Fishing then Fishing.set("M1FixDelay", v and 2 or math.huge) end end),
-    })
-    M1Section:AddSlider({
-        Title = "M1 冷却",
-        Min = 1, Max = 10, Default = 1,
-        Callback = safeToggle(function(v) if Fishing then Fishing.set("M1FixCooldown", v) end end),
-    })
-
-    local RaceSection = RaceTab:AddSection("功能")
-    RaceSection:AddToggle({
-        Title = "自动比赛",
-        Default = false,
-        Callback = safeToggle(function(on)
-            if Race then Race.setEnabled(on) end
-        end),
-    })
+    if RaceTab then
+        safeCall(function()
+            local RaceSection = RaceTab:AddSection("功能")
+            RaceSection:AddToggle({
+                Title = "自动比赛",
+                Default = false,
+                Callback = safeToggle(function(on)
+                    if Race then Race.setEnabled(on) end
+                end),
+            })
+        end)
+    end
 
     task.defer(function()
         local gui = game:GetService("CoreGui"):FindFirstChild("LiquidGlass")
