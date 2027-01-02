@@ -26,10 +26,10 @@ return function(modules)
         Icon = "bolt",
     })
 
-    local PickupTab = Window:AddTab({ Title = "拾取", Icon = "package" })
-    local FishTab = Window:AddTab({ Title = "钓鱼", Icon = "fish" })
-    local RaceTab = Window:AddTab({ Title = "比赛", Icon = "flag" })
     local FollowTab = Window:AddTab({ Title = "隐身锁人", Icon = "user" })
+    local PickupTab = Window:AddTab({ Title = "拾取", Icon = "star" })
+    local FishTab = Window:AddTab({ Title = "钓鱼", Icon = "list" })
+    local RaceTab = Window:AddTab({ Title = "比赛", Icon = "flag" })
 
     if Follow then
         local LockSection = FollowTab:AddSection("锁人")
