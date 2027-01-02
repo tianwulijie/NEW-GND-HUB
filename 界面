@@ -1,4 +1,3 @@
-
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local lp = Players.LocalPlayer
@@ -15,13 +14,13 @@ local function safeToggle(fn)
     end
 end
 
-local function safeCall(fn)
-    local ok, a, b = pcall(fn)
+local uiErrors = {}
+local function try(name, fn)
+    local ok, err = pcall(fn)
     if not ok then
-        warn("UI error: " .. tostring(a))
-        return nil
+        table.insert(uiErrors, name .. ": " .. tostring(err))
+        warn("UI error [" .. name .. "]: " .. tostring(err))
     end
-    return a, b
 end
 
 return function(modules)
@@ -30,24 +29,28 @@ return function(modules)
     local Race = modules and modules.race
     local Follow = modules and modules.follow
 
-    local Window = safeCall(function()
-        return LiquidGlass:CreateWindow({
-            Title = "姜饼拾取",
-            Subtitle = "v1.0",
-            Icon = "bolt",
-        })
-    end)
-    if not Window then return end
+    local Window = LiquidGlass:CreateWindow({
+        Title = "姜饼拾取",
+        Subtitle = "v1.0",
+        Icon = "bolt",
+    })
 
-    local FollowTab = safeCall(function() return Window:AddTab({ Title = "隐身锁人", Icon = "user" }) end)
-    local PickupTab = safeCall(function() return Window:AddTab({ Title = "拾取", Icon = "bolt" }) end)
-    local FishTab = safeCall(function() return Window:AddTab({ Title = "钓鱼", Icon = "bolt" }) end)
-    local RaceTab = safeCall(function() return Window:AddTab({ Title = "比赛", Icon = "flag" }) end)
+    local FollowTab = Window:AddTab({ Title = "隐身锁人", Icon = "user" })
+    local PickupTab = Window:AddTab({ Title = "拾取", Icon = "bolt" })
+    local FishTab = Window:AddTab({ Title = "钓鱼", Icon = "bolt" })
+    local RaceTab = Window:AddTab({ Title = "比赛", Icon = "flag" })
 
-    if Follow and FollowTab then
-        safeCall(function()
-            local LockSection = FollowTab:AddSection("锁人")
+    if FollowTab then
+        local LockSection = FollowTab:AddSection("锁人")
 
+        if not Follow then
+            try("follow-missing", function()
+                LockSection:AddButton({
+                    Title = "模块未加载 (modules.follow = nil)",
+                    Callback = function() end,
+                })
+            end)
+        else
             local function currentNames()
                 local list = {}
                 for _, p in ipairs(Players:GetPlayers()) do
@@ -58,78 +61,96 @@ return function(modules)
             end
 
             local names = currentNames()
-            LockSection:AddDropdown({
-                Title = "选择玩家",
-                Options = names,
-                Default = names[1],
-                Callback = safeToggle(function(v)
-                    if v and v ~= "无玩家" and Follow.lock then Follow.lock(v) end
-                end),
-            })
+            try("dropdown", function()
+                LockSection:AddDropdown({
+                    Title = "选择玩家",
+                    Options = names,
+                    Default = names[1],
+                    Callback = safeToggle(function(v)
+                        if v and v ~= "无玩家" and Follow.lock then Follow.lock(v) end
+                    end),
+                })
+            end)
 
             local targetText = ""
-            LockSection:AddInput({
-                Title = "手动输入",
-                Placeholder = "玩家名",
-                Callback = safeToggle(function(v) targetText = v end),
-            })
-            LockSection:AddButton({
-                Title = "锁定输入目标",
-                Callback = safeToggle(function()
-                    if Follow.lock then Follow.lock(targetText) end
-                end),
-            })
-            LockSection:AddButton({
-                Title = "解锁",
-                Callback = safeToggle(function()
-                    if Follow.unlock then Follow.unlock() end
-                end),
-            })
-            LockSection:AddToggle({
-                Title = "同步锁人",
-                Default = true,
-                Callback = safeToggle(function(on)
-                    if Follow.set then Follow.set("sync", on) end
-                end),
-            })
+            try("input", function()
+                LockSection:AddInput({
+                    Title = "手动输入",
+                    Placeholder = "玩家名",
+                    Callback = safeToggle(function(v) targetText = v end),
+                })
+            end)
+            try("lockbtn", function()
+                LockSection:AddButton({
+                    Title = "锁定输入目标",
+                    Callback = safeToggle(function()
+                        if Follow.lock then Follow.lock(targetText) end
+                    end),
+                })
+            end)
+            try("unlockbtn", function()
+                LockSection:AddButton({
+                    Title = "解锁",
+                    Callback = safeToggle(function()
+                        if Follow.unlock then Follow.unlock() end
+                    end),
+                })
+            end)
+            try("sync", function()
+                LockSection:AddToggle({
+                    Title = "同步锁人",
+                    Default = true,
+                    Callback = safeToggle(function(on)
+                        if Follow.set then Follow.set("sync", on) end
+                    end),
+                })
+            end)
 
             local HideSection = FollowTab:AddSection("隐身")
-            HideSection:AddToggle({
-                Title = "隐身",
-                Default = false,
-                Callback = safeToggle(function(on)
-                    if Follow.hide then Follow.hide(on) end
-                end),
-            })
+            try("hide", function()
+                HideSection:AddToggle({
+                    Title = "隐身",
+                    Default = false,
+                    Callback = safeToggle(function(on)
+                        if Follow.hide then Follow.hide(on) end
+                    end),
+                })
+            end)
 
             local PosSection = FollowTab:AddSection("站位")
-            PosSection:AddSlider({
-                Title = "距离",
-                Min = 1, Max = 20, Default = 4.5,
-                Callback = safeToggle(function(v)
-                    if Follow.set then Follow.set("distance", v) end
-                end),
-            })
-            PosSection:AddSlider({
-                Title = "高度",
-                Min = -10, Max = 10, Default = 0,
-                Callback = safeToggle(function(v)
-                    if Follow.set then Follow.set("height", v) end
-                end),
-            })
-            PosSection:AddDropdown({
-                Title = "模式",
-                Options = { "behind", "front", "up", "down", "mimic" },
-                Default = "behind",
-                Callback = safeToggle(function(v)
-                    if Follow.set then Follow.set("mode", v) end
-                end),
-            })
-        end)
+            try("dist", function()
+                PosSection:AddSlider({
+                    Title = "距离",
+                    Min = 1, Max = 20, Default = 4.5,
+                    Callback = safeToggle(function(v)
+                        if Follow.set then Follow.set("distance", v) end
+                    end),
+                })
+            end)
+            try("height", function()
+                PosSection:AddSlider({
+                    Title = "高度",
+                    Min = -10, Max = 10, Default = 0,
+                    Callback = safeToggle(function(v)
+                        if Follow.set then Follow.set("height", v) end
+                    end),
+                })
+            end)
+            try("mode", function()
+                PosSection:AddDropdown({
+                    Title = "模式",
+                    Options = { "behind", "front", "up", "down", "mimic" },
+                    Default = "behind",
+                    Callback = safeToggle(function(v)
+                        if Follow.set then Follow.set("mode", v) end
+                    end),
+                })
+            end)
+        end
     end
 
     if PickupTab then
-        safeCall(function()
+        try("pickup", function()
             local PickupSection = PickupTab:AddSection("功能")
             PickupSection:AddToggle({
                 Title = "捡姜饼人",
@@ -138,7 +159,6 @@ return function(modules)
                     if Pickup then Pickup.setEnabled(on) end
                 end),
             })
-
             local tpSet = false
             PickupSection:AddButton({
                 Title = "传送点",
@@ -162,7 +182,7 @@ return function(modules)
     end
 
     if FishTab then
-        safeCall(function()
+        try("fish", function()
             local FishSection = FishTab:AddSection("功能")
             FishSection:AddToggle({
                 Title = "自动钓鱼",
@@ -198,7 +218,7 @@ return function(modules)
     end
 
     if RaceTab then
-        safeCall(function()
+        try("race", function()
             local RaceSection = RaceTab:AddSection("功能")
             RaceSection:AddToggle({
                 Title = "自动比赛",
