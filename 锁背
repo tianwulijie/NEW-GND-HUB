@@ -1,0 +1,460 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local lp = Players.LocalPlayer
+
+local cloneref = cloneref or function(o) return o end
+local svc = function(n) return cloneref(game:GetService(n)) end
+
+local cfg = {
+    sync = true,
+    hidden = false,
+    distance = 4.5,
+    height = 0,
+    mode = "behind",
+    antivoid = true,
+    voidDepth = 100,
+    voidDamage = 10,
+    lead = -1,
+}
+
+local DEEP_Y = -4000.2
+local DEEP_CFRAME = CFrame.new(0, DEEP_Y, 0)
+local ENGINE_VOID_Y = -500
+pcall(function()
+    local h = workspace.FallenPartsDestroyHeight
+    if type(h) == "number" and h == h and h > -1e6 then ENGINE_VOID_Y = h end
+end)
+local HARD_VOID_Y = ENGINE_VOID_Y + math.min(80, math.abs(ENGINE_VOID_Y) * 0.3)
+local VOID_MIN_HEALTH = 1
+
+local syncSupported = type(sethiddenproperty) == "function"
+local syncFailed = false
+local useSync = function() return syncSupported and not syncFailed and cfg.sync end
+
+local Active = false
+local Target = nil
+local repActive = false
+local lastWorld = nil
+local savedAutoRotate = nil
+local hiddenRestore = nil
+local voidActive = false
+local currentPing = 0
+local connections = {}
+local track = function(c) table.insert(connections, c); return c end
+
+local function getRoot(char) return char and char:FindFirstChild("HumanoidRootPart") end
+local function getHumanoid(char) return char and char:FindFirstChildOfClass("Humanoid") end
+local function zeroVelocity(root)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+end
+
+local function relativeOffset()
+    if cfg.mode == "behind" then return CFrame.new(0, cfg.height, cfg.distance) end
+    if cfg.mode == "front" then return CFrame.new(0, cfg.height, -cfg.distance) end
+    if cfg.mode == "up" then return CFrame.new(0, cfg.distance, 0) * CFrame.Angles(-math.pi / 2, 0, 0) end
+    if cfg.mode == "down" then return CFrame.new(0, -cfg.distance, 0) * CFrame.Angles(math.pi / 2, 0, math.pi) end
+    return CFrame.new(cfg.distance, cfg.height, 0)
+end
+
+local function computeCFrame(troot) return troot.CFrame * relativeOffset() end
+
+local function currentLead()
+    local lead = cfg.lead
+    if lead < 0 then lead = (currentPing or 0) / 1000 + 0.08 end
+    return math.clamp(lead, 0, 5)
+end
+
+local function predictedCFrame(troot)
+    local v = troot.AssemblyLinearVelocity
+    local shift = Vector3.new(v.X, 0, v.Z) * currentLead()
+    return (troot.CFrame + shift) * relativeOffset()
+end
+
+local function setRepRoot(root, part)
+    if not syncSupported then return end
+    local ok = pcall(sethiddenproperty, root, "PhysicsRepRootPart", part)
+    if not ok and part ~= nil then syncFailed = true end
+end
+
+local function unpark(root)
+    if not repActive then return end
+    repActive = false
+    root = root or getRoot(lp.Character)
+    local hum = getHumanoid(lp.Character)
+    if root and root.Parent then
+        setRepRoot(root, nil)
+        if lastWorld then root.CFrame = lastWorld end
+        zeroVelocity(root)
+    end
+    if hum then
+        if savedAutoRotate ~= nil then hum.AutoRotate = savedAutoRotate end
+        local camera = workspace.CurrentCamera
+        if camera then camera.CameraSubject = hum end
+    end
+    savedAutoRotate = nil
+    lastWorld = nil
+end
+
+local function parkOnTarget(root, hum, troot)
+    local firstAttach = false
+    if not repActive then
+        savedAutoRotate = hum.AutoRotate
+        repActive = true
+        firstAttach = true
+    end
+    hum.AutoRotate = false
+    local offset = relativeOffset()
+    root.CFrame = offset
+    zeroVelocity(root)
+    if firstAttach then setRepRoot(root, root) end
+    setRepRoot(root, troot)
+    lastWorld = troot.CFrame * offset
+end
+
+local function setHidden(state)
+    cfg.hidden = state
+    local root = getRoot(lp.Character)
+    if state then
+        if root then
+            unpark(root)
+            hiddenRestore = root.CFrame
+            root.CFrame = DEEP_CFRAME
+            zeroVelocity(root)
+        end
+        return
+    end
+    if not root then return end
+    local restore = hiddenRestore
+    hiddenRestore = nil
+    if restore then
+        root.CFrame = restore
+    elseif Active and Target then
+        local troot = getRoot(Target.Character)
+        if troot then root.CFrame = computeCFrame(troot) end
+    elseif root.Position.Y < -100 then
+        root.CFrame = CFrame.new(root.Position.X, 5, root.Position.Z)
+    end
+    zeroVelocity(root)
+end
+
+local function getTargetRoot()
+    local t = Target
+    if not t or not t.Parent then return nil end
+    local char = t.Character
+    if not char then return nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return nil end
+    return char:FindFirstChild("HumanoidRootPart")
+end
+
+local function applyFollow()
+    if not Active and not cfg.hidden and not repActive then return end
+    local char = lp.Character
+    local root = getRoot(char)
+    local hum = getHumanoid(char)
+    if not root or not hum or hum.Health <= 0 then return end
+
+    if cfg.hidden then
+        unpark(root)
+        local troot = Active and getTargetRoot()
+        if troot then
+            local tp = troot.Position
+            root.CFrame = CFrame.new(tp.X, DEEP_Y, tp.Z)
+        else
+            root.CFrame = DEEP_CFRAME
+        end
+        zeroVelocity(root)
+        return
+    end
+
+    local troot = Active and getTargetRoot()
+    if not troot then
+        unpark(root)
+        return
+    end
+
+    local targetHum = getHumanoid(troot.Parent)
+    local camera = workspace.CurrentCamera
+    if camera and targetHum and camera.CameraSubject ~= targetHum then
+        camera.CameraSubject = targetHum
+    end
+
+    if useSync() then
+        parkOnTarget(root, hum, troot)
+        return
+    end
+
+    if repActive then unpark(root) end
+    root.CFrame = predictedCFrame(troot)
+    zeroVelocity(root)
+end
+
+local function rescue()
+    if cfg.hidden then return end
+    local root = getRoot(lp.Character)
+    if not root or root.Position.Y >= -1000 then return end
+    if hiddenRestore then
+        root.CFrame = hiddenRestore
+        hiddenRestore = nil
+    elseif Active then
+        local troot = getTargetRoot()
+        if troot then root.CFrame = computeCFrame(troot) end
+    end
+    zeroVelocity(root)
+end
+
+local healthCon, floorCon
+local savedHealth = 100
+local function setupAntiDeath(character)
+    local humanoid = character:WaitForChild("Humanoid", 5)
+    local root = character:WaitForChild("HumanoidRootPart", 5)
+    if not humanoid or not root then return end
+    if healthCon then healthCon:Disconnect() end
+    if floorCon then floorCon:Disconnect() end
+    savedHealth = humanoid.Health
+    floorCon = RunService.RenderStepped:Connect(function()
+        if root and root.Parent and root.Position.Y > 0 then
+            savedHealth = humanoid.Health
+        end
+    end)
+    healthCon = humanoid.HealthChanged:Connect(function(newHealth)
+        if voidActive then
+            if newHealth < VOID_MIN_HEALTH then humanoid.Health = VOID_MIN_HEALTH end
+            return
+        end
+        if cfg.antivoid and root and root.Parent and root.Position.Y <= 0 and newHealth < savedHealth then
+            humanoid.Health = savedHealth
+        end
+    end)
+end
+
+local function setVoidActive(on, hum)
+    if voidActive == on then return end
+    voidActive = on
+    if hum then pcall(function() hum:SetStateEnabled(Enum.HumanoidStateType.Dead, not on) end) end
+end
+
+local voidSafe = {cf = nil, y = nil, nextCheck = 0, ground = true}
+local function groundBelow(pos, char)
+    local p = RaycastParams.new()
+    p.FilterType = Enum.RaycastFilterType.Exclude
+    p.IgnoreWater = true
+    p.FilterDescendantsInstances = {char}
+    return workspace:Raycast(pos, Vector3.new(0, -3000, 0), p) ~= nil
+end
+
+local function voidWatch(dt)
+    local char = lp.Character
+    local root = getRoot(char)
+    local hum = getHumanoid(char)
+    if not root or not hum or hum.Health <= 0 or not cfg.antivoid or cfg.hidden or repActive then
+        setVoidActive(false, hum)
+        return
+    end
+    local pos = root.Position
+    local following = Active and getTargetRoot() ~= nil
+    if not following and not voidActive then
+        if hum.FloorMaterial ~= Enum.Material.Air or (not voidSafe.cf and pos.Y > ENGINE_VOID_Y + 120) then
+            voidSafe.cf = root.CFrame
+            voidSafe.y = pos.Y
+        end
+    end
+    local hard = pos.Y < HARD_VOID_Y
+    local deep = (not following) and voidSafe.y ~= nil and pos.Y < voidSafe.y - math.max(cfg.voidDepth, 5)
+    if not hard and not deep then
+        setVoidActive(false, hum)
+        return
+    end
+    local now = tick()
+    if now >= voidSafe.nextCheck then
+        voidSafe.nextCheck = now + 0.1
+        voidSafe.ground = groundBelow(pos, char)
+    end
+    if voidSafe.ground then
+        setVoidActive(false, hum)
+        return
+    end
+    setVoidActive(true, hum)
+    local damage = math.max(cfg.voidDamage, 0) * dt
+    if damage > 0 and hum.Health > VOID_MIN_HEALTH then
+        hum.Health = math.max(VOID_MIN_HEALTH, hum.Health - damage)
+    end
+end
+
+local ghostModel, ghostChar = nil, nil
+local ghostMap = {}
+
+local function pathKey(root, inst, seen)
+    local names = {}
+    local cur = inst
+    while cur and cur ~= root do
+        table.insert(names, 1, cur.Name)
+        cur = cur.Parent
+    end
+    local key = table.concat(names, "/")
+    seen[key] = (seen[key] or 0) + 1
+    return key .. "#" .. seen[key]
+end
+
+local function clearGhost()
+    if ghostModel then pcall(function() ghostModel:Destroy() end) end
+    ghostModel, ghostChar = nil, nil
+    table.clear(ghostMap)
+end
+
+local function buildGhost(char)
+    clearGhost()
+    local prev = char.Archivable
+    char.Archivable = true
+    local flagged = {}
+    for _, d in ipairs(char:GetDescendants()) do
+        if not d.Archivable then
+            flagged[#flagged + 1] = d
+            d.Archivable = true
+        end
+    end
+    local ok, copy = pcall(function() return char:Clone() end)
+    char.Archivable = prev
+    for _, d in ipairs(flagged) do pcall(function() d.Archivable = false end) end
+    if not ok or not copy then return end
+
+    local realMap, seen = {}, {}
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("BasePart") then realMap[pathKey(char, d, seen)] = d end
+    end
+    seen = {}
+    local junk = {}
+    for _, d in ipairs(copy:GetDescendants()) do
+        if d:IsA("BasePart") then
+            local real = realMap[pathKey(copy, d, seen)]
+            d.Anchored = true
+            d.CanCollide = false
+            d.CanTouch = false
+            d.CanQuery = false
+            d.Massless = true
+            if real then ghostMap[real] = d end
+        elseif d:IsA("BaseScript") or d:IsA("Sound") or d:IsA("ForceField") then
+            table.insert(junk, d)
+        elseif d:IsA("Humanoid") then
+            d.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+            d.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+        end
+    end
+    for _, d in ipairs(junk) do pcall(function() d:Destroy() end) end
+    copy.Name = "ghost"
+    copy.Parent = workspace
+    ghostModel, ghostChar = copy, char
+end
+
+local function updateGhost()
+    local char = lp.Character
+    local root = getRoot(char)
+    if not cfg.hidden or not root then
+        if ghostModel then clearGhost() end
+        return
+    end
+    if not ghostModel or ghostChar ~= char or not ghostModel.Parent then
+        buildGhost(char)
+        if not ghostModel then return end
+    end
+    local troot = Active and getTargetRoot()
+    if not troot then return end
+    local world = computeCFrame(troot)
+    local rootCf = root.CFrame
+    for real, g in pairs(ghostMap) do
+        if real.Parent then
+            g.CFrame = world * rootCf:ToObjectSpace(real.CFrame)
+        end
+    end
+end
+
+local function getPing()
+    local ok, value = pcall(function()
+        return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+    end)
+    if ok and type(value) == "number" then return math.floor(value) end
+    return nil
+end
+
+local function setupCharacter(character)
+    hiddenRestore = nil
+    repActive = false
+    lastWorld = nil
+    savedAutoRotate = nil
+    voidSafe.cf = nil
+    voidSafe.y = nil
+    voidActive = false
+    clearGhost()
+    task.spawn(setupAntiDeath, character)
+end
+
+local function findPlayer(query)
+    query = tostring(query or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    if query == "" then return nil end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= lp and (p.Name:lower() == query or p.DisplayName:lower() == query) then return p end
+    end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= lp and (p.Name:lower():find(query, 1, true) or p.DisplayName:lower():find(query, 1, true)) then return p end
+    end
+    return nil
+end
+
+if lp.Character then setupCharacter(lp.Character) end
+track(lp.CharacterAdded:Connect(function(c) task.wait(); setupCharacter(c) end))
+track(RunService.Stepped:Connect(applyFollow))
+track(RunService.Heartbeat:Connect(applyFollow))
+track(RunService.Heartbeat:Connect(rescue))
+track(RunService.Heartbeat:Connect(voidWatch))
+track(RunService.RenderStepped:Connect(updateGhost))
+track(RunService.Heartbeat:Connect(function()
+    local p = getPing()
+    if p then currentPing = p end
+end))
+
+local mod = {}
+
+function mod.lock(name)
+    local p = (typeof(name) == "Instance" and name:IsA("Player")) and name or findPlayer(name)
+    if not p or p == lp then return false end
+    Target = p
+    Active = true
+    return true
+end
+
+function mod.unlock()
+    Active = false
+    Target = nil
+    unpark(getRoot(lp.Character))
+    if cfg.hidden then setHidden(false) end
+    return true
+end
+
+function mod.hide(state)
+    setHidden(state == true)
+    return cfg.hidden
+end
+
+function mod.set(key, value)
+    if cfg[key] ~= nil then
+        cfg[key] = value
+        return true
+    end
+    return false
+end
+
+function mod.get(key)
+    return cfg[key]
+end
+
+function mod.destroy()
+    mod.unlock()
+    clearGhost()
+    if healthCon then healthCon:Disconnect() end
+    if floorCon then floorCon:Disconnect() end
+    for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+    table.clear(connections)
+end
+
+return mod
