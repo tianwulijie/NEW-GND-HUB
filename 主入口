@@ -6,6 +6,7 @@ local files = {
     { key = "pickups", file = "%E6%8B%BE%E5%8F%96" },
     { key = "fishing", file = "%E9%92%93%E9%B1%BC" },
     { key = "race", file = "%E6%AF%94%E8%B5%9B" },
+    { key = "follow", file = "%E9%94%81%E8%83%8C" },
 }
 
 for _, f in ipairs(files) do
