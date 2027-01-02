@@ -21,8 +21,8 @@ return function(modules)
     local Follow = modules and modules.follow
 
     local Window = LiquidGlass:CreateWindow({
-        Title = "姜饼拾取",
-        Subtitle = "v1.0",
+        Title = "GND HUB",
+        Subtitle = "v1.1",
         Icon = "bolt",
     })
 
