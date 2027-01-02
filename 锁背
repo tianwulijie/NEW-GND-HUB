@@ -84,7 +84,6 @@ local function unpark(root)
     local hum = getHumanoid(lp.Character)
     if root and root.Parent then
         setRepRoot(root, nil)
-        if lastWorld then root.CFrame = lastWorld end
         zeroVelocity(root)
     end
     if hum then
@@ -419,11 +418,16 @@ end))
 
 local mod = {}
 
-function mod.lock(name)
+function mod.toggle(state, name)
+    if not state then
+        Active = false
+        Target = nil
+        unpark(getRoot(lp.Character))
+        if cfg.hidden then setHidden(false) end
+        return true
+    end
     local p = (typeof(name) == "Instance" and name:IsA("Player")) and name or findPlayer(name)
     if not p or p == lp then return false end
-    if Target == p and Active then return true end
-    Active = false
     Target = p
     if p.Character and getTargetRoot() then
         Active = true
@@ -448,14 +452,6 @@ function mod.lock(name)
     return true
 end
 
-function mod.unlock()
-    Active = false
-    Target = nil
-    unpark(getRoot(lp.Character))
-    if cfg.hidden then setHidden(false) end
-    return true
-end
-
 function mod.hide(state)
     setHidden(state == true)
     return cfg.hidden
@@ -474,7 +470,7 @@ function mod.get(key)
 end
 
 function mod.destroy()
-    mod.unlock()
+    mod.toggle(false)
     clearGhost()
     if healthCon then healthCon:Disconnect() end
     if floorCon then floorCon:Disconnect() end
