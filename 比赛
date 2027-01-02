@@ -13,9 +13,9 @@ local FINISH_POS = Vector3.new(722.14, 96.67, -10558.66)
 
 local START_THRESHOLD = 59
 local START_DELAY = 20
-local LAP_STEP = 0.15
-local CHECKPOINT_STEP = 0.45
-local INTER_LAP_WAIT = 5
+local LAP_STEP = 0.08
+local CHECKPOINT_STEP = 0.25
+local INTER_LAP_WAIT = 2
 local COOLDOWN = 120
 
 local _enabled = false
