@@ -30,6 +30,7 @@ return function(modules)
     local PickupTab = Window:AddTab({ Title = "拾取", Icon = "bolt" })
     local FishTab = Window:AddTab({ Title = "钓鱼", Icon = "bolt" })
     local RaceTab = Window:AddTab({ Title = "比赛", Icon = "flag" })
+    local SettingsTab = Window:AddTab({ Title = "设置", Icon = "settings" })
 
     if Follow and FollowTab then
         local LockSection = FollowTab:AddSection("锁人")
@@ -211,6 +212,29 @@ return function(modules)
         Default = false,
         Callback = safeToggle(function(on)
             if Race then Race.setEnabled(on) end
+        end),
+    })
+
+    local SettingsSection = SettingsTab:AddSection("界面设置")
+    SettingsSection:AddDropdown({
+        Title = "语言",
+        Options = { "中文", "English" },
+        Default = "中文",
+        Callback = safeToggle(function(v)
+            print("当前语言:", v)
+        end),
+    })
+    SettingsSection:AddSlider({
+        Title = "界面缩放",
+        Min = 0.8, Max = 1.4, Default = 1.0,
+        Callback = safeToggle(function(v)
+            print("当前缩放:", v)
+        end),
+    })
+    SettingsSection:AddButton({
+        Title = "重置配置",
+        Callback = safeToggle(function()
+            Window:Notify({ Title = "配置", Content = "已重置" })
         end),
     })
 
