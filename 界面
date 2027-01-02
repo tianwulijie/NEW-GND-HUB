@@ -32,9 +32,9 @@ return function(modules)
     local RaceTab = Window:AddTab({ Title = "比赛", Icon = "flag" })
 
     if Follow and FollowTab then
-        local LockSection = FollowTab:AddSection("跟随")
+        local LockSection = FollowTab:AddSection("锁人")
 
-        local function currentNames()
+        local currentNames = function()
             local list = {}
             for _, p in ipairs(Players:GetPlayers()) do
                 if p ~= lp then table.insert(list, p.Name) end
@@ -46,7 +46,7 @@ return function(modules)
         local names = currentNames()
         local selected = names[1]
 
-        LockSection:AddDropdown({
+        local playerDropdown = LockSection:AddDropdown({
             Title = "选择玩家",
             Options = names,
             Default = selected,
@@ -54,6 +54,23 @@ return function(modules)
                 if v and v ~= "无玩家" then selected = v end
             end),
         })
+
+        local refreshDropdown = function()
+            local newNames = currentNames()
+            if playerDropdown then
+                if playerDropdown.SetOptions then
+                    pcall(function() playerDropdown:SetOptions(newNames) end)
+                elseif playerDropdown.Refresh then
+                    pcall(function() playerDropdown:Refresh(newNames) end)
+                end
+            end
+        end
+
+        task.spawn(function()
+            while task.wait(10) do
+                refreshDropdown()
+            end
+        end)
 
         local targetText = ""
         LockSection:AddInput({
