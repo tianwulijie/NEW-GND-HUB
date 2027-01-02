@@ -168,9 +168,13 @@ local function applyFollow()
         return
     end
 
-    local troot = Active and getTargetRoot()
-    if not troot then
+    if not Active then
         unpark(root)
+        return
+    end
+
+    local troot = getTargetRoot()
+    if not troot then
         return
     end
 
@@ -418,8 +422,29 @@ local mod = {}
 function mod.lock(name)
     local p = (typeof(name) == "Instance" and name:IsA("Player")) and name or findPlayer(name)
     if not p or p == lp then return false end
+    if Target == p and Active then return true end
+    Active = false
     Target = p
-    Active = true
+    if p.Character and getTargetRoot() then
+        Active = true
+    else
+        task.spawn(function()
+            for _ = 1, 100 do
+                if Target ~= p then return end
+                if getTargetRoot() then
+                    Active = true
+                    return
+                end
+                task.wait(0.05)
+            end
+        end)
+    end
+    track(p.CharacterAdded:Connect(function()
+        if Target == p then
+            task.wait(0.1)
+            if Target == p and getTargetRoot() then Active = true end
+        end
+    end))
     return true
 end
 
