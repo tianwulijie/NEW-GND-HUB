@@ -13,15 +13,17 @@ local FINISH_POS = Vector3.new(722.14, 96.67, -10558.66)
 
 local START_THRESHOLD = 59
 local START_DELAY = 20
-local LAP_STEP = 0.08
-local CHECKPOINT_STEP = 0.25
-local INTER_LAP_WAIT = 2
+local LAP_STEP = 0.15
+local CHECKPOINT_STEP = 0.45
+local INTER_LAP_WAIT = 5
 local COOLDOWN = 120
 
 local _enabled = false
 local _inStart = false
-local _pending = false
+local _pendingStop = false
 local _raceThread = nil
+local _tpEnabled = false
+local _tpThread = nil
 
 local function getRoot()
     local char = lp.Character
@@ -107,11 +109,13 @@ local function getGingerbreadLine()
     return out
 end
 
+local setTpEnabled
+
 local function stopRace()
     _inStart = false
-    if _pending then
-        _pending = false
-        setEnabled(false)
+    if _pendingStop then
+        _pendingStop = false
+        setTpEnabled(true)
     end
 end
 
@@ -122,6 +126,10 @@ local function runRace()
             local remain = getRaceTimer()
             if remain and remain <= START_THRESHOLD and remain > 0 then
                 _inStart = true
+                if _tpEnabled then
+                    _pendingStop = true
+                    setTpEnabled(false)
+                end
                 local root = getRoot()
                 if root and (root.Position - LOBBY_POS).Magnitude > 6 then
                     teleportTo(LOBBY_POS, 3)
@@ -188,6 +196,30 @@ local function runRace()
     end)
 end
 
+local function runTp()
+    if _tpThread then task.cancel(_tpThread) end
+    _tpThread = task.spawn(function()
+        while _tpEnabled do
+            if not _inStart then
+                local root = getRoot()
+                if root and (root.Position - START_POS).Magnitude > 12 then
+                    teleportTo(START_POS, 3)
+                end
+            end
+            task.wait(0.1)
+        end
+    end)
+end
+
+setTpEnabled = function(on)
+    _tpEnabled = on == true
+    if _tpEnabled then
+        runTp()
+    else
+        if _tpThread then task.cancel(_tpThread); _tpThread = nil end
+    end
+end
+
 function setEnabled(on)
     _enabled = on == true
     if _enabled then
@@ -202,5 +234,6 @@ end
 local mod = {}
 function mod.setEnabled(on) return setEnabled(on) end
 function mod.getEnabled() return _enabled end
-function mod.destroy() setEnabled(false) end
+function mod.setTp(on) setTpEnabled(on) end
+function mod.destroy() setEnabled(false); setTpEnabled(false) end
 return mod
